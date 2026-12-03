@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}PASTA{% endblock %}
+{% block content %}
+  <section class="card">
+    <h2>Discord als allgemeiner Login</h2>
+    {% if current_user %}
+      <p>Du bist eingeloggt und kannst direkt zum Dashboard gehen.</p>
+      <p><a class="btn" href="/dashboard">Zum Dashboard</a></p>
+    {% else %}
+      <p>Hier gibt es keine lokale Registrierung. Nutzer authentifizieren sich direkt mit Discord.</p>
+      <p><a class="btn" href="/auth/login">Mit Discord anmelden</a></p>
+    {% endif %}
+    <ul>
+      <li>Login-Start: <code>/auth/login</code></li>
+      <li>OAuth Callback: <code>/auth/callback</code></li>
+      <li>Dashboard: <code>/dashboard</code></li>
+    </ul>
+  </section>
+{% endblock %}

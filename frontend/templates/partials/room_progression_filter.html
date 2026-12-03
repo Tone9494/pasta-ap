@@ -1,0 +1,24 @@
+      {% if room_table.show_column_progression %}
+        <label>
+          Progression
+          <details class="finder-popout progression-popout">
+            <summary>
+              {% set progression_count = room_table.filter_progression_values|length %}
+              Select Progression{% if progression_count > 0 %} ({{ progression_count }}){% endif %}
+            </summary>
+            <div class="finder-panel">
+              {% for progression_value in room_table.filter_options.progressions %}
+                <label class="finder-option">
+                  <input
+                    type="checkbox"
+                    name="filter_progression"
+                    value="{{ progression_value }}"
+                    {% if progression_value in room_table.filter_progression_values %}checked{% endif %}
+                  >
+                  {{ room_table.progression_filter_labels.get(progression_value, progression_value|title) }}
+                </label>
+              {% endfor %}
+            </div>
+          </details>
+        </label>
+      {% endif %}

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}PASTA{% endblock %}</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='archipelago.png') }}">
+  <style>
+    :root {
+      --bg1: #0d1117;
+      --bg2: #1f2a44;
+      --panel: #111827cc;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --border: #374151;
+      --accent: #5865f2;
+      --accent-2: #4f46e5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Segoe UI, sans-serif;
+      color: var(--text);
+      background: radial-gradient(circle at top right, var(--bg2), var(--bg1));
+      background-attachment: fixed;
+      background-repeat: no-repeat;
+      background-size: cover;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #0b1220d9;
+      backdrop-filter: blur(8px);
+    }
+    .topbar-inner {
+      width: min(1200px, 100%);
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+    }
+    .topbar-left {
+      display: flex;
+      gap: 10px;
+      justify-self: start;
+      flex-wrap: wrap;
+    }
+    .topbar-title {
+      margin: 0;
+      justify-self: center;
+      font-size: 1.3rem;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .topbar-right {
+      justify-self: end;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .welcome {
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .btn {
+      display: inline-block;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 8px 12px;
+      text-decoration: none;
+      color: #fff;
+      background: var(--accent);
+      font-weight: 600;
+      font-size: 0.95rem;
+      transition: background 0.15s ease;
+    }
+    .btn:hover { background: var(--accent-2); }
+    .btn.btn-inline {
+      font: inherit;
+      cursor: pointer;
+      line-height: 1.2;
+    }
+    .btn.nav {
+      background: #1f2937;
+      border-color: #334155;
+      color: #e5e7eb;
+    }
+    .btn.nav:hover { background: #273347; }
+    .refresh-spinner {
+      display: none;
+      width: 12px;
+      height: 12px;
+      border: 2px solid #93c5fd;
+      border-top-color: transparent;
+      border-radius: 999px;
+      animation: refresh-spin 0.8s linear infinite;
+      margin-left: 6px;
+      vertical-align: -2px;
+    }
+    @keyframes refresh-spin {
+      to { transform: rotate(360deg); }
+    }
+    .content-wrap {
+      width: min(980px, 100%);
+      margin: 24px auto;
+      padding: 0 16px;
+    }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      background: var(--panel);
+      box-shadow: 0 10px 40px #00000040;
+    }
+    p, li { color: var(--muted); }
+    code {
+      background: #111827;
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #cbd5e1;
+    }
+    @media (max-width: 760px) {
+      .topbar-inner {
+        grid-template-columns: 1fr;
+        justify-items: center;
+      }
+      .topbar-left, .topbar-right {
+        justify-self: center;
+        justify-content: center;
+      }
+      .topbar-title {
+        order: -1;
+      }
+    }
+  </style>
+  {% block styles %}{% endblock %}
+  {% if room_live_config is defined %}
+  <script src="{{ url_for('static', filename='room_live_updates.js') }}"></script>
+  {% endif %}
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <nav class="topbar-left">
+        <a class="btn nav" href="/dashboard">Dashboard</a>
+        <a class="btn nav" href="/settings">Settings</a>
+        <a class="btn nav" href="/help">Help</a>
+      </nav>
+      <h1 class="topbar-title">PASTA</h1>
+      <div class="topbar-right">
+        {% if current_user %}
+          <span class="welcome">Welcome {{ current_user.global_name or current_user.username }}</span>
+          <form method="post" action="/auth/logout" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn btn-inline" type="submit">Logout</button>
+          </form>
+        {% else %}
+          <a class="btn" href="/auth/login">Login Discord</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="content-wrap">
+    {% block content %}{% endblock %}
+  </main>
+  <script>
+    (function () {
+      function formatLocalDateTime(rawUtcValue) {
+        const cleanValue = String(rawUtcValue || "").trim();
+        if (!cleanValue) return "Never";
+        const parsed = new Date(cleanValue);
+        if (Number.isNaN(parsed.getTime())) return "Unknown";
+        return new Intl.DateTimeFormat(undefined, {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).format(parsed);
+      }
+
+      document.querySelectorAll("[data-local-datetime]").forEach(function (element) {
+        element.textContent = formatLocalDateTime(element.dataset.localDatetime || "");
+      });
+
+      window.initializeRoomRefreshAndTime = function initializeRoomRefreshAndTime(config) {
+        const options = config || {};
+        const lastUpdateSelector = options.lastUpdateSelector || "#last-room-update-label";
+        const refreshButtonSelector = options.refreshButtonSelector || "#trigger-room-refresh";
+        const lastUpdateEl = document.querySelector(lastUpdateSelector);
+        const refreshButton = document.querySelector(refreshButtonSelector);
+
+        if (lastUpdateEl) {
+          lastUpdateEl.textContent = formatLocalDateTime(lastUpdateEl.dataset.utc || "");
+        }
+
+        const configElement = document.getElementById("room-live-config");
+        if (!refreshButton || !configElement || !window.createRoomLiveUpdates) return;
+        if (window.roomLiveUpdates) return;
+        const liveConfig = JSON.parse(configElement.textContent);
+        window.roomLiveUpdates = window.createRoomLiveUpdates(liveConfig, formatLocalDateTime);
+
+      };
+    })();
+  </script>
+</body>
+</html>

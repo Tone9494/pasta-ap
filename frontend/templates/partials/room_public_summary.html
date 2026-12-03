@@ -1,0 +1,63 @@
+{% if show_summary %}
+    <aside class="room-summary" style="position:fixed;top:96px;right:24px;width:320px;padding:12px;border:1px solid #334155;border-radius:10px;background:#0f172a;max-height:calc(100vh - 120px);overflow:auto;">
+        <h3 style="margin:0 0 10px;font-size:1.25rem;color:#e2e8f0;">Summary</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:0.9rem;">
+          <thead>
+            <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
+              <th style="text-align:left;padding:6px;white-space:normal;overflow-wrap:anywhere;word-break:break-word;">Sphere</th>
+              <th style="text-align:left;padding:6px;white-space:nowrap;">Unfound</th>
+              <th style="text-align:left;padding:6px;white-space:nowrap;">Found</th>
+              <th style="text-align:left;padding:6px;white-space:nowrap;">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in room_table.summary.rows %}
+              <tr style="border-bottom:1px solid #1e293b;">
+                <td style="padding:6px;color:#e2e8f0;white-space:pre-line;overflow-wrap:anywhere;word-break:break-word;">{%- if row.slot_counts_enabled -%}<button
+                      type="button"
+                      class="summary-sphere-button"
+                      data-slot-counts-url="{{ row.slot_counts_url }}"
+                      data-sphere-label="{{ row.sphere_label }}"
+                    >{{ row.sphere_label }}</button>{%- else -%}{{ row.sphere_label }}{%- endif -%}</td>
+                <td style="padding:6px;color:#e2e8f0;">{{ row.checks_left_display }}</td>
+                <td style="padding:6px;color:#e2e8f0;">{{ row.found_display }}</td>
+                <td style="padding:6px;color:#e2e8f0;">{{ row.total }}</td>
+              </tr>
+            {% endfor %}
+            <tr>
+              <td style="padding:6px;color:#e2e8f0;font-weight:700;">Summary</td>
+              {% set summary_checks_left = room_table.summary.total_checks - room_table.summary.total_found %}
+              <td style="padding:6px;color:#e2e8f0;font-weight:700;">{{ "None" if summary_checks_left == 0 else summary_checks_left }}</td>
+              <td style="padding:6px;color:#e2e8f0;font-weight:700;">{{ room_table.summary.total_found }}</td>
+              <td style="padding:6px;color:#e2e8f0;font-weight:700;">{{ room_table.summary.total_checks }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </aside>
+{% endif %}
+{% if room_table.user_summary_mode|default("standard") == "standard" %}
+    <div
+      id="slot-count-modal"
+      style="display:none;position:fixed;inset:0;background:rgba(2, 6, 23, 0.72);z-index:80;align-items:center;justify-content:center;padding:16px;"
+      aria-hidden="true"
+    >
+      <div style="width:min(520px, 100%);max-height:min(720px, 90vh);overflow:auto;background:#0b1220;border:1px solid #334155;border-radius:12px;padding:18px;box-shadow:0 14px 42px rgba(0,0,0,0.55);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;">
+          <h3 id="slot-count-title" style="margin:0;color:#e2e8f0;font-size:1.2rem;">Sphere</h3>
+          <button type="button" id="slot-count-close" aria-label="Close" style="border:1px solid #334155;background:#111827;color:#e2e8f0;border-radius:8px;padding:4px 10px;cursor:pointer;">Close</button>
+        </div>
+        <p id="slot-count-status" style="margin:0 0 10px;color:#94a3b8;"></p>
+        <table style="width:100%;border-collapse:collapse;font-size:0.95rem;">
+          <thead>
+            <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
+              <th style="text-align:left;padding:7px;">Slot</th>
+              <th style="text-align:right;padding:7px;white-space:nowrap;">
+                <button type="button" id="slot-count-sort" class="slot-count-sort">Open Locations</button>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="slot-count-body"></tbody>
+        </table>
+      </div>
+    </div>
+{% endif %}

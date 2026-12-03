@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Settings | PASTA{% endblock %}
+{% block content %}
+  <section class="card">
+    <h2>Settings</h2>
+    {% if settings_message %}
+      <p style="margin:8px 0 14px;color:#bfdbfe;">{{ settings_message }}</p>
+    {% endif %}
+
+    <h3 style="margin:8px 0 10px;">Claimed Slots</h3>
+    <div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;font-size:0.95rem;">
+        <thead>
+          <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
+            <th style="text-align:left;padding:8px;">Room Name</th>
+            <th style="text-align:left;padding:8px;">Username</th>
+            <th style="text-align:left;padding:8px;">Room Slots</th>
+            <th style="text-align:center;padding:8px;width:72px;">&nbsp;</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for room_claim in claims_by_room %}
+            <tr style="border-bottom:1px solid #1f2937;">
+              <td style="padding:8px;color:#e2e8f0;">{{ room_claim.room_name or ('Room #' ~ room_claim.room_id) }}</td>
+              <td style="padding:8px;color:#e2e8f0;">{{ settings_username or '-' }}</td>
+              <td style="padding:8px;color:#e2e8f0;">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  {% for slot in room_claim.slots %}
+                    <form method="post" action="{{ url_for('settings_delete_slot_claim') }}" style="margin:0;display:inline-flex;align-items:center;gap:6px;padding:2px 6px;border:1px solid #334155;background:#0f172a;border-radius:999px;">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                      <input type="hidden" name="room_id" value="{{ room_claim.room_id }}">
+                      <input type="hidden" name="slotname" value="{{ slot }}">
+                      <span style="color:#e2e8f0;">{{ slot }}</span>
+                      <button
+                        type="submit"
+                        aria-label="Delete slot claim"
+                        style="width:24px;height:24px;border:1px solid #7f1d1d;background:#b91c1c;color:#ffffff;border-radius:6px;font-size:0.85rem;font-weight:800;cursor:pointer;line-height:1;"
+                      >X</button>
+                    </form>
+                  {% endfor %}
+                </div>
+              </td>
+              <td style="padding:8px;text-align:center;">
+                <form method="post" action="{{ url_for('settings_delete_room_slot_claims') }}" style="margin:0;display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="room_id" value="{{ room_claim.room_id }}">
+                  <button
+                    type="submit"
+                    aria-label="Delete all room claims"
+                    style="width:38px;height:38px;border:1px solid #7f1d1d;background:#b91c1c;color:#ffffff;border-radius:8px;font-size:1.2rem;font-weight:800;cursor:pointer;"
+                  >X</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+          {% if not claims_by_room %}
+            <tr>
+              <td colspan="4" style="padding:10px;color:#94a3b8;">No claimed slots available.</td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

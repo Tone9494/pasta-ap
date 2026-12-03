@@ -1,0 +1,331 @@
+{% extends "base.html" %}
+{% block title %}Help | PASTA{% endblock %}
+{% block content %}
+  <style>
+    .help-page {
+      display: grid;
+      gap: 20px;
+      line-height: 1.65;
+    }
+    .help-page h2 {
+      margin: 0;
+    }
+    .help-page h3 {
+      margin: 26px 0 8px;
+    }
+    .help-page p {
+      margin: 8px 0 12px;
+    }
+    .help-page ul,
+    .help-page ol {
+      margin: 8px 0 16px;
+      padding-left: 24px;
+    }
+    .help-page li + li {
+      margin-top: 8px;
+    }
+    .help-page strong {
+      color: var(--text);
+    }
+    .help-page a:not(.btn) {
+      color: #93c5fd;
+    }
+    .help-navigation {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .help-navigation .btn {
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .help-navigation .btn[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .help-glossary {
+      display: grid;
+      grid-template-columns: 90px minmax(0, 1fr);
+      gap: 8px 16px;
+      margin: 12px 0;
+    }
+    .help-glossary dt {
+      font-weight: 600;
+    }
+    .help-glossary dd {
+      margin: 0;
+      color: var(--muted);
+    }
+  </style>
+  <div class="help-page">
+    <header class="card">
+      <h2>Help</h2>
+      <p>
+        PASTA stands for <strong>Progression And Sphere Tracking for Archipelago</strong>.
+        Use it to find open locations, manage your slots and coordinate your multiworld.
+      </p>
+      <p>
+        For questions, feedback or bug reports, visit the
+        <a href="https://discord.com/channels/731205301247803413/1492968177263444111">Discord thread</a>.
+      </p>
+      <div class="help-navigation" role="group" aria-label="Help sections">
+        <button class="btn nav" type="button" aria-controls="help-user" aria-pressed="true">User</button>
+        <button class="btn nav" type="button" aria-controls="help-creator-admin" aria-pressed="false">Creator/Admin</button>
+      </div>
+    </header>
+
+    <section id="help-user" class="card help-section" aria-labelledby="help-user-title">
+      <h2 id="help-user-title">User</h2>
+
+      <h3>Sign in and open a room</h3>
+      <ol>
+        <li>Choose <strong>Login Discord</strong> to sign in with your Discord account.</li>
+        <li>
+          On the <a href="{{ url_for('dashboard') }}">Dashboard</a>, enter the Archipelago
+          <strong>Tracker-Link</strong> and choose <strong>Open</strong>, or use a direct
+          PASTA room link shared by the creator.
+        </li>
+        <li>
+          Choose <strong>Follow Room</strong> to add the room to <strong>Followed Rooms</strong>
+          on your dashboard. <strong>Unfollow Room</strong> removes it from that list.
+        </li>
+      </ol>
+      <p>
+        Link-only rooms require a direct PASTA room link. Private rooms are available to
+        room admins only. Viewing an accessible room does not require claiming a slot;
+        signing in lets you follow rooms and manage your claims.
+      </p>
+
+      <h3>Claim your slots</h3>
+      <ol>
+        <li>Open <strong>Claim your Slots</strong> in the room.</li>
+        <li>
+          Choose an available slot under <strong>All</strong>. You can claim more than one
+          slot. Slots claimed by another user show their owner and cannot be claimed.
+        </li>
+        <li>
+          Your claims appear under <strong>My Slots</strong>. Use the <strong>X</strong>
+          beside a slot to give up that claim.
+        </li>
+      </ol>
+      <p>
+        Claiming a slot also follows the room. The room must have a name before slots can
+        be claimed. If you already claimed your slots on CheesyTracker, use
+        <strong>Sync Cheesy Claims</strong> to import matching claims.
+      </p>
+
+      <h3>Understand the room views</h3>
+      <dl class="help-glossary">
+        <dt>Sphere</dt>
+        <dd>A stage of progression that groups locations in the generated multiworld.</dd>
+        <dt>Finder</dt>
+        <dd>The slot whose game contains the location.</dd>
+        <dt>Receiver</dt>
+        <dd>The slot that receives the item from that location.</dd>
+      </dl>
+      <ul>
+        <li>
+          <strong>Open:</strong> locations that are still open. User View shows locations
+          through the room's current sphere.
+        </li>
+        <li>
+          <strong>Show marked Fillers:</strong> locations marked as Filler or Bugged,
+          also limited to the current sphere in User View.
+        </li>
+        <li>
+          <strong>Collected:</strong> locations reported as checked, together with checks
+          released through PASTA. Released checks can appear here before tracker confirmation.
+        </li>
+      </ul>
+      <p>Use the room's navigation buttons to switch between these views.</p>
+
+      <h3>Filter the location list</h3>
+      <ul>
+        <li>
+          Choose <strong>Sort by</strong> and <strong>Direction</strong>, and narrow the
+          sphere range with the minimum/maximum inputs or the range slider when shown.
+        </li>
+        <li>
+          Open <strong>Slots</strong> and select the slots you want. The search field matches
+          any part of a slot name and ignores case. Closing the list clears the search;
+          selected slots stay selected, including those hidden by the search.
+        </li>
+        <li>
+          Inside the slot list, <strong>All</strong> toggles every slot and
+          <strong>Mine</strong> toggles your claimed slots. These checkboxes affect the full
+          list, including slots hidden by the search.
+        </li>
+        <li>
+          Choose <strong>Apply</strong> to use your changes. The separate
+          <strong>Mine</strong> and <strong>All</strong> shortcut buttons select only your
+          claimed slots or all slots and apply immediately. <strong>Clear</strong> resets
+          the filters to their defaults.
+        </li>
+        <li>
+          In Collected, <strong>Slot Match</strong> chooses whether selected slots match the
+          <strong>Finder</strong>, <strong>Receiver</strong> or <strong>Both</strong>.
+          Where available, the Progression filter selects Normal, Progression, Useful or Trap.
+        </li>
+      </ul>
+      <p>
+        Applied Open and Collected filters are shared for the room across User and Admin
+        View. Marked-view filters apply to the current page only; opening that view again
+        starts with all slots selected.
+      </p>
+
+      <h3>Mark a location as Filler or Bugged</h3>
+      <ol>
+        <li>
+          In Open, use the trash-can button beside a location belonging to one of your
+          claimed finder slots.
+        </li>
+        <li>
+          Choose <strong>Yes</strong> to mark it as Filler, <strong>Bugged</strong> to flag
+          a problematic location, or <strong>No</strong> to cancel.
+        </li>
+        <li>
+          Find these locations under <strong>Show marked Fillers</strong>. Bugged locations
+          are shown in violet. Use the trash-can button there to return one of your
+          locations to Open.
+        </li>
+      </ol>
+      <p>
+        Marking a location moves it to Marked in PASTA. It does not send a location check
+        to the Archipelago server. A creator or permitted admin handles releases separately.
+      </p>
+    </section>
+
+    <section id="help-creator-admin" class="card help-section" aria-labelledby="help-creator-admin-title" hidden>
+      <h2 id="help-creator-admin-title">Creator/Admin</h2>
+      <p>
+        The room creator receives admin access. Other room followers can be promoted to
+        admin. Open <strong>Manage Room</strong> from the dashboard or use the settings icon
+        beside the room name to manage a room where you are an admin.
+      </p>
+
+      <h3>Create a room or retry a failed creation</h3>
+      <ol>
+        <li>
+          Sign in, enter the room's Archipelago <strong>Tracker-Link</strong> on the dashboard
+          and choose <strong>Open</strong>.
+        </li>
+        <li>
+          If the room is not yet tracked, the creation form appears. Select the matching
+          <strong>Room File</strong>: a <code>.archipelago</code> file or a ZIP containing it.
+          Room creation requires permission for your account.
+        </li>
+        <li>
+          Choose <strong>Create</strong>. The room passes through <strong>new</strong> and
+          <strong>generating</strong> before it becomes available.
+        </li>
+      </ol>
+      <p>
+        If a room you administer shows <strong>failed</strong>, open <strong>Info</strong>
+        on the dashboard to read the generation error. Supply the correct room file and,
+        if needed, a corrected tracker link, then choose <strong>Create</strong> to retry.
+      </p>
+
+      <h3>Configure the room</h3>
+      <p>In <strong>Manage Room &gt; General</strong>, adjust the settings and choose <strong>Save</strong>.</p>
+      <ul>
+        <li><strong>Roomname:</strong> the name shown in the room and on the dashboard.</li>
+        <li>
+          <strong>Current Sphere:</strong> User View includes locations through at least the
+          selected sphere. This range can advance as the room progresses.
+        </li>
+        <li>
+          <strong>User Summary:</strong> choose <strong>Standard</strong> for the sphere
+          summary, <strong>Group Spheres</strong> to group spheres through the current sphere
+          and those after it,
+          or <strong>Hide Completely</strong> to hide the user summary. Admin View retains
+          its full summary.
+        </li>
+        <li>
+          <strong>Visible table columns (Admin View):</strong> choose whether Progression,
+          Receiver and Item appear in the admin Open view. The admin Marked view shows all
+          these columns.
+        </li>
+        <li>
+          <strong>Room visibility:</strong> Public rooms can be opened with a tracker or
+          room link. Link only rooms need a direct PASTA room link. Private rooms are
+          accessible to room admins only.
+        </li>
+      </ul>
+      <p>
+        Only the creator can use <strong>Delete</strong> to delete an active room.
+        Confirming the dialog requests deletion of the PASTA room and its tracked data.
+      </p>
+
+      <h3>Manage admins and slot claims</h3>
+      <p>
+        In <strong>Manage Admins</strong>, choose <strong>Make admin</strong> beside an
+        existing follower or <strong>Remove admin</strong> to revoke that role. Room admins
+        can manage these roles; the creator's role is locked and cannot be removed.
+      </p>
+      <p>
+        In <strong>Manage Claims</strong>, use <strong>X</strong> beside a slot to remove its
+        claim, or beside a user's group to remove that user's claims for this room. Use
+        <strong>Sync Cheesy Claims</strong> to import matching CheesyTracker claims;
+        synchronization can update slot ownership.
+      </p>
+
+      <h3>Review marked locations</h3>
+      <p>
+        Choose <strong>Show Admin View</strong> in the room to see locations across all
+        available spheres. Admins can mark locations without claiming their finder slots.
+      </p>
+      <p>
+        Open <strong>Show marked Fillers</strong> in Admin View and use a location's
+        trash-can button to review it. <strong>Confirm</strong> keeps its existing marking;
+        <strong>Reject</strong> returns it to Open. Bugged locations remain violet, while
+        other marked progression locations are highlighted in red.
+      </p>
+
+      <h3>Prepare a roundup</h3>
+      <p>
+        In <strong>Roundup</strong>, choose the minimum and maximum sphere to summarize.
+        Select a ping format for plain text, grouped pings, individual slots or slots
+        grouped by user. You can include the number of checks per slot. Use
+        <strong>Copy to Clipboard</strong> to copy the result for sharing.
+      </p>
+
+      <h3>Release checks</h3>
+      <ol>
+        <li>
+          Open <strong>Release</strong>, enter the Archipelago <strong>Room Port</strong>
+          and, if required, the <strong>Room Password</strong>, then choose <strong>Save Settings</strong>.
+        </li>
+        <li>
+          Choose <strong>Release all Items marked as filler by Users</strong> for marked
+          Filler and Bugged checks, or <strong>Release active Sphere</strong> to release
+          eligible checks through the displayed release sphere.
+        </li>
+        <li>
+          PASTA checks the connection before queuing the release. Releasing sends the
+          selected location checks to the Archipelago server; released checks appear in Collected.
+        </li>
+      </ol>
+      <p>
+        Only the creator can change <strong>Only the room creator can release checks</strong>.
+        When enabled, other admins cannot edit the release settings or release checks.
+        Otherwise, room admins can perform releases. The saved room password is visible
+        to all room admins.
+      </p>
+    </section>
+  </div>
+  <script>
+    (function () {
+      const buttons = document.querySelectorAll(".help-navigation button");
+      buttons.forEach(function (button) {
+        button.addEventListener("click", function () {
+          buttons.forEach(function (candidate) {
+            const selected = candidate === button;
+            candidate.setAttribute("aria-pressed", String(selected));
+            document.getElementById(candidate.getAttribute("aria-controls")).hidden = !selected;
+          });
+        });
+      });
+    })();
+  </script>
+{% endblock %}

@@ -1,0 +1,11 @@
+# Local configuration and runtime files
+env.txt
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+room_extracted_data/
+db_performance_dump/

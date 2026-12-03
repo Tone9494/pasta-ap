@@ -1,0 +1,603 @@
+{% extends "base.html" %}
+{% block title %}Room | PASTA{% endblock %}
+{% block styles %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='room.css') }}">
+{% endblock %}
+{% block content %}
+  <style>
+    .content-wrap {
+      width: min(1550px, 100%);
+      overflow-x: auto;
+      padding-right: 320px;
+    }
+    @media (max-width: 1600px) {
+      .content-wrap {
+        padding-right: 0;
+      }
+      .room-summary {
+        display: none;
+      }
+      .summary-hidden-warning {
+        display: block;
+      }
+    }
+  </style>
+  <div class="summary-hidden-warning" data-summary-hidden-warning>
+    Summary is hidden because the screen is too narrow.
+    <button type="button" class="summary-warning-dismiss" data-summary-warning-dismiss aria-label="Dismiss summary warning">x</button>
+  </div>
+  <script src="{{ url_for('static', filename='room_summary_warning.js') }}"></script>
+  <script>
+    window.initializeRoomSummaryWarning(document.querySelector("[data-summary-hidden-warning]"));
+  </script>
+  <script id="room-live-config" type="application/json">{{ room_live_config|tojson }}</script>
+  <section class="card" style="position:relative;overflow:visible;">
+    <div id="room-heading">{% include "partials/room_admin_heading.html" %}</div>
+    <div style="margin:8px 0 0;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;">
+      <span style="color:#94a3b8;font-size:0.9rem;">Last update: <strong id="last-room-update-label" data-utc="{{ room.last_update_iso or '' }}" style="color:#e2e8f0;">-</strong></span>
+      <button
+        type="button"
+        id="trigger-room-refresh"
+        class="btn nav"
+        style="padding:6px 12px;"
+        data-refresh-pending="{{ '1' if room.refresh_request_pending else '0' }}"
+        data-status-url="{{ url_for('room_refresh_status', room_seed=room.seed) }}"
+      >
+        <span class="refresh-label">Refresh</span><span class="refresh-spinner" aria-hidden="true"></span>
+      </button>
+    </div>
+    <div
+      id="tablet-landscape-hint"
+      style="display:none;margin:12px auto 0;max-width:620px;padding:10px 12px;border:1px solid #92400e;background:#3b2b12;color:#fde68a;border-radius:10px;text-align:center;font-weight:600;"
+    >
+      Best tablet experience: please use landscape orientation.
+    </div>
+    <script>
+      (function () {
+        const hintEl = document.getElementById("tablet-landscape-hint");
+        window.addEventListener("DOMContentLoaded", function () {
+          if (typeof window.initializeRoomRefreshAndTime !== "function") return;
+          window.initializeRoomRefreshAndTime({
+            lastUpdateSelector: "#last-room-update-label",
+            refreshButtonSelector: "#trigger-room-refresh",
+          });
+        });
+        if (!hintEl) return;
+
+        function updateHintVisibility() {
+          const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+          const isTabletWidth = window.matchMedia("(min-width: 768px) and (max-width: 1180px)").matches;
+          const isPortrait = window.matchMedia("(orientation: portrait)").matches;
+          hintEl.style.display = (isTouchDevice && isTabletWidth && isPortrait) ? "block" : "none";
+        }
+
+        updateHintVisibility();
+        window.addEventListener("resize", updateHintVisibility);
+        window.addEventListener("orientationchange", updateHintVisibility);
+      })();
+    </script>
+    <div style="margin:10px 0 0;display:flex;justify-content:center;gap:10px;">
+      <a
+        class="btn nav"
+        href="{{ url_for('room_admin_all', room_seed=room.seed) }}"
+        style="{% if room_table.admin_view_mode == 'all' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Show Open Locations</a>
+      <a
+        class="btn nav"
+        href="{{ url_for('room_admin_collected', room_seed=room.seed) }}"
+        style="{% if room_table.admin_view_mode == 'collected' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Show collected Locations</a>
+      <a
+        class="btn nav"
+        href="{{ url_for('room_admin_marked', room_seed=room.seed) }}"
+        style="{% if room_table.admin_view_mode == 'marked' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Show marked Fillers</a>
+    </div>
+    <div id="room-limit-region">{% include "partials/room_admin_limit.html" %}</div>
+
+    <form method="post" action="{{ url_for(room_table.current_route_endpoint, room_seed=room.seed) }}" class="open-toolbar">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if room_table.summary_progression %}
+        <input type="hidden" name="summary_progression" value="1">
+      {% endif %}
+      <label>
+        Sort by
+        <select name="sort_by">
+          {% for sort_value, sort_label in room_table.sort_by_options %}
+            <option value="{{ sort_value }}" {% if room_table.sort_by == sort_value %}selected{% endif %}>{{ sort_label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Direction
+        <select name="sort_dir">
+          <option value="asc" {% if room_table.sort_dir == 'asc' %}selected{% endif %}>Ascending</option>
+          <option value="desc" {% if room_table.sort_dir == 'desc' %}selected{% endif %}>Descending</option>
+        </select>
+      </label>
+      <label>
+        Slots
+        <details class="finder-popout">
+          <summary>
+            {% set finder_count = room_table.filter_finders|length %}
+            Select Slots{% if finder_count > 0 %} ({{ finder_count }}){% endif %}
+          </summary>
+          <div class="finder-panel">
+            <input class="finder-search" type="search" placeholder="Search slots..." aria-label="Search slots" autocomplete="off">
+            <input type="hidden" name="filter_finder_mine" value="0">
+            <label class="finder-option mine">
+              <input id="filter-finder-all" type="checkbox">
+              All
+            </label>
+            <label class="finder-option mine">
+              <input id="filter-finder-mine" type="checkbox" name="filter_finder_mine" value="1" {% if room_table.filter_finder_mine %}checked{% endif %}>
+              Mine
+            </label>
+            {% for finder_value in room_table.finder_display_options %}
+              <label class="finder-option">
+                <input
+                  type="checkbox"
+                  name="filter_finder"
+                  value="{{ finder_value }}"
+                  data-is-mine="{% if finder_value in room_table.claimed_slots %}1{% else %}0{% endif %}"
+                  {% if finder_value in room_table.filter_finders %}checked{% endif %}
+                >
+                {{ finder_value }}
+              </label>
+            {% endfor %}
+          </div>
+        </details>
+      </label>
+      {% if room_table.show_column_progression %}
+        <label>
+          Progression
+          <details class="finder-popout progression-popout">
+            <summary>
+              {% set progression_count = room_table.filter_progression_values|length %}
+              Select Progression{% if progression_count > 0 %} ({{ progression_count }}){% endif %}
+            </summary>
+            <div class="finder-panel">
+              {% for progression_value in room_table.filter_options.progressions %}
+                <label class="finder-option">
+                  <input
+                    type="checkbox"
+                    name="filter_progression"
+                    value="{{ progression_value }}"
+                    {% if progression_value in room_table.filter_progression_values %}checked{% endif %}
+                  >
+                  {{ room_table.progression_filter_labels.get(progression_value, progression_value|title) }}
+                </label>
+              {% endfor %}
+            </div>
+          </details>
+        </label>
+      {% endif %}
+      {% set sphere_min_bound = 1 %}
+      {% set sphere_max_bound = room_table.filter_options.spheres|last if room_table.filter_options.spheres else 1 %}
+      <div class="sphere-range-inline">
+        <label>
+          Min Sphere
+          <input id="sphere-min-input" type="number" name="filter_sphere_min" value="{{ room_table.filter_sphere_min }}" min="{{ sphere_min_bound }}" max="{{ sphere_max_bound }}">
+        </label>
+        {% if sphere_max_bound > 1 %}
+        <div class="range-wrap">
+          <span style="display:block;color:#e2e8f0;font-size:0.85rem;margin-bottom:4px;">Sphere Range</span>
+          <div class="range-track">
+            <input id="sphere-min-range" type="range" min="{{ sphere_min_bound }}" max="{{ sphere_max_bound }}" value="{{ room_table.filter_sphere_min or sphere_min_bound }}">
+            <input id="sphere-max-range" type="range" min="{{ sphere_min_bound }}" max="{{ sphere_max_bound }}" value="{{ room_table.filter_sphere_max or sphere_max_bound }}">
+          </div>
+        </div>
+        {% endif %}
+        <label>
+          Max Sphere
+          <input id="sphere-max-input" type="number" name="filter_sphere_max" value="{{ room_table.filter_sphere_max }}" min="{{ sphere_min_bound }}" max="{{ sphere_max_bound }}">
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="btn nav quick-slot-filter" data-slot-filter="mine">Mine</button>
+        <button type="button" class="btn nav quick-slot-filter" data-slot-filter="all">All</button>
+        <button type="submit" name="filter_action" value="apply" class="btn nav" style="margin-left:10px;">Apply</button>
+        <button type="submit" name="filter_action" value="clear" class="btn nav">Clear</button>
+      </div>
+    </form>
+
+    <div style="margin-top:18px;">
+      <div class="room-table-scroll">
+        <table class="room-table">
+        <thead>{% include "partials/room_admin_head.html" %}</thead>
+        <tbody id="room-open-rows">{% include "partials/room_admin_rows.html" %}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="room-summary-region">{% include "partials/room_admin_summary.html" %}</div>
+
+
+
+    <div
+      id="admin-mark-filler-modal"
+      style="display:none;position:fixed;inset:0;background:rgba(2, 6, 23, 0.72);z-index:80;align-items:center;justify-content:center;padding:16px;"
+      aria-hidden="true"
+    >
+      <div style="width:min(560px, 100%);background:#0b1220;border:1px solid #334155;border-radius:12px;padding:18px;box-shadow:0 14px 42px rgba(0,0,0,0.55);">
+        <p id="admin-mark-filler-message" style="margin:0;color:#e2e8f0;font-size:1rem;line-height:1.45;"></p>
+        <form id="admin-mark-filler-form" method="post" action="{{ url_for('admin_mark_room_row_filler', room_seed=room.seed) }}" style="margin:16px 0 0;display:flex;justify-content:flex-end;gap:8px;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" id="admin-mark-filler-row-id" name="row_id" value="">
+          <button type="button" id="admin-mark-filler-cancel" style="border:1px solid #334155;background:#111827;color:#e2e8f0;border-radius:8px;padding:6px 14px;cursor:pointer;">No</button>
+          {% if room_table.filler_scope != 'marked' %}
+          <button type="submit" id="admin-mark-filler-bugged" name="mark_status" value="Bugged" style="border:1px solid #334155;background:#1e293b;color:#c084fc;border-radius:8px;padding:6px 14px;cursor:pointer;">Bugged</button>
+          {% endif %}
+          <button type="submit" id="admin-mark-filler-confirm" name="mark_status" value="Filler" style="border:1px solid #334155;background:#1e293b;color:#e2e8f0;border-radius:8px;padding:6px 14px;cursor:pointer;">Yes</button>
+        </form>
+      </div>
+    </div>
+
+    <div
+      id="admin-review-filler-modal"
+      style="display:none;position:fixed;inset:0;background:rgba(2, 6, 23, 0.72);z-index:80;align-items:center;justify-content:center;padding:16px;"
+      aria-hidden="true"
+    >
+      <div style="width:min(560px, 100%);background:#0b1220;border:1px solid #334155;border-radius:12px;padding:18px;box-shadow:0 14px 42px rgba(0,0,0,0.55);">
+        <p id="admin-review-filler-message" style="margin:0;color:#e2e8f0;font-size:1rem;line-height:1.45;">
+          Should this filler stay saved or be returned to the list?
+        </p>
+        <form id="admin-review-filler-form" method="post" action="{{ url_for('admin_review_room_row_filler', room_seed=room.seed) }}" style="margin:16px 0 0;display:flex;justify-content:flex-end;gap:8px;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" id="admin-review-filler-row-id" name="row_id" value="">
+          <input type="hidden" id="admin-review-filler-decision" name="decision" value="">
+          <button type="button" id="admin-review-filler-reject" style="border:1px solid #334155;background:#0f172a;color:#ef4444;border-radius:8px;padding:6px 14px;cursor:pointer;font-weight:700;">Reject</button>
+          <button type="button" id="admin-review-filler-confirm" style="border:1px solid #334155;background:#0f172a;color:#22c55e;border-radius:8px;padding:6px 14px;cursor:pointer;font-weight:700;">Confirm</button>
+        </form>
+      </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='room_filter_controls.js') }}"></script>
+    <script>
+      (function () {
+        let slotCountModal = document.getElementById("slot-count-modal");
+        let slotCountTitle = document.getElementById("slot-count-title");
+        let slotCountStatus = document.getElementById("slot-count-status");
+        let slotCountBody = document.getElementById("slot-count-body");
+        let slotCountClose = document.getElementById("slot-count-close");
+        let slotCountSort = document.getElementById("slot-count-sort");
+        const slotCountProgressionOnly = document.getElementById("slot-count-progression-only");
+        let slotCountRows = [];
+        let slotCountSortDir = "desc";
+        let slotCountBaseUrl = "";
+
+        function renderSlotCounts() {
+          if (!slotCountBody) return;
+          const sortedRows = slotCountRows.slice().sort(function (left, right) {
+            const leftCount = Number(left.open_checks || 0);
+            const rightCount = Number(right.open_checks || 0);
+            if (leftCount !== rightCount) {
+              return slotCountSortDir === "desc" ? rightCount - leftCount : leftCount - rightCount;
+            }
+            return String(left.slot || "").localeCompare(String(right.slot || ""));
+          });
+          slotCountBody.innerHTML = "";
+          if (slotCountSort) {
+            slotCountSort.textContent = "Open Locations " + (slotCountSortDir === "desc" ? "v" : "^");
+          }
+          sortedRows.forEach(function (row) {
+            const tr = document.createElement("tr");
+            tr.style.borderBottom = "1px solid #1e293b";
+            const slotCell = document.createElement("td");
+            slotCell.style.padding = "7px";
+            slotCell.style.color = "#e2e8f0";
+            slotCell.style.overflowWrap = "anywhere";
+            slotCell.textContent = row.slot || "";
+            const countCell = document.createElement("td");
+            countCell.style.padding = "7px";
+            countCell.style.color = "#e2e8f0";
+            countCell.style.textAlign = "right";
+            countCell.textContent = String(row.open_checks || 0);
+            tr.appendChild(slotCell);
+            tr.appendChild(countCell);
+            slotCountBody.appendChild(tr);
+          });
+        }
+
+        function closeSlotCountModal() {
+          if (!slotCountModal) return;
+          slotCountModal.style.display = "none";
+          slotCountModal.setAttribute("aria-hidden", "true");
+        }
+
+        function buildSlotCountUrl() {
+          if (!slotCountBaseUrl) return "";
+          const url = new URL(slotCountBaseUrl, window.location.href);
+          if (slotCountProgressionOnly && slotCountProgressionOnly.checked) {
+            url.searchParams.set("progression", "1");
+          } else {
+            url.searchParams.delete("progression");
+          }
+          return url.toString();
+        }
+
+        function loadSlotCounts() {
+          if (!slotCountStatus || !slotCountBody) return;
+          const url = buildSlotCountUrl();
+          if (!url) return;
+          slotCountRows = [];
+          slotCountStatus.textContent = "Loading...";
+          slotCountBody.innerHTML = "";
+          fetch(url, { credentials: "same-origin" })
+            .then(async function (response) {
+              const data = await response.json().catch(function () { return null; });
+              if (!response.ok || !data || !data.ok) {
+                throw new Error((data && data.message) || "Could not load slot counts.");
+              }
+              slotCountRows = Array.isArray(data.rows) ? data.rows : [];
+              slotCountStatus.textContent = slotCountRows.length
+                ? String(data.total_open || 0) + " Open Locations"
+                : "No Open Locations.";
+              renderSlotCounts();
+            })
+            .catch(function (error) {
+              slotCountRows = [];
+              slotCountBody.innerHTML = "";
+              slotCountStatus.textContent = error.message || "Could not load slot counts.";
+            });
+        }
+
+        function openSlotCountModal(button) {
+          if (!slotCountModal || !slotCountTitle || !slotCountStatus || !slotCountBody) return;
+          const url = button.dataset.slotCountsUrl || "";
+          if (!url) return;
+          slotCountBaseUrl = url;
+          slotCountSortDir = "desc";
+          slotCountTitle.textContent = button.dataset.sphereLabel || "Sphere";
+          if (slotCountProgressionOnly) {
+            const initialUrl = new URL(url, window.location.href);
+            slotCountProgressionOnly.checked = initialUrl.searchParams.get("progression") === "1";
+          }
+          slotCountModal.style.display = "flex";
+          slotCountModal.setAttribute("aria-hidden", "false");
+          loadSlotCounts();
+        }
+
+        document.addEventListener("click", function (event) {
+          const button = event.target.closest(".summary-sphere-button");
+          if (button) openSlotCountModal(button);
+        });
+        function bindSlotCountControls() {
+          slotCountModal = document.getElementById("slot-count-modal");
+          slotCountTitle = document.getElementById("slot-count-title");
+          slotCountStatus = document.getElementById("slot-count-status");
+          slotCountBody = document.getElementById("slot-count-body");
+          slotCountClose = document.getElementById("slot-count-close");
+          slotCountSort = document.getElementById("slot-count-sort");
+          if (slotCountClose) slotCountClose.onclick = closeSlotCountModal;
+          if (slotCountModal) slotCountModal.onclick = function (event) {
+            if (event.target === slotCountModal) closeSlotCountModal();
+          };
+          if (slotCountSort) slotCountSort.onclick = function () {
+            slotCountSortDir = slotCountSortDir === "desc" ? "asc" : "desc";
+            renderSlotCounts();
+          };
+        }
+        bindSlotCountControls();
+        document.addEventListener("room-live-updated", bindSlotCountControls);
+
+        window.initializeRoomFilterControls(document.querySelector("form.open-toolbar"));
+
+        document.addEventListener("change", function (event) {
+          if (event.target.matches("#summary-progress-form input[name='summary_progression']")) {
+            event.target.form.submit();
+          }
+        });
+
+        const adminModal = document.getElementById("admin-mark-filler-modal");
+        const adminMessageEl = document.getElementById("admin-mark-filler-message");
+        const adminRowIdInput = document.getElementById("admin-mark-filler-row-id");
+        const adminCancelButton = document.getElementById("admin-mark-filler-cancel");
+        const adminConfirmButton = document.getElementById("admin-mark-filler-confirm");
+        const adminFillerForm = document.getElementById("admin-mark-filler-form");
+
+        function closeAdminModal() {
+          if (!adminModal) return;
+          adminModal.style.display = "none";
+          adminModal.setAttribute("aria-hidden", "true");
+          if (adminRowIdInput) adminRowIdInput.value = "";
+        }
+
+        function restripeOpenRows(tableBody) {
+          if (!tableBody) return;
+          let previousGroupKey = "";
+          let stripe = 0;
+          Array.from(tableBody.querySelectorAll("tr[data-row-id]")).forEach(function (row) {
+            const sphere = row.cells[0] ? row.cells[0].textContent.trim() : "";
+            const finder = row.cells[1] ? row.cells[1].textContent.trim() : "";
+            const currentGroupKey = sphere + "|" + finder;
+            if (previousGroupKey && currentGroupKey !== previousGroupKey) {
+              stripe = 1 - stripe;
+            }
+            previousGroupKey = currentGroupKey;
+            const rowBg = stripe === 0 ? "#0f172a" : "#132033";
+            row.style.background = rowBg;
+            Array.from(row.cells).forEach(function (cell) {
+              cell.style.background = rowBg;
+            });
+          });
+        }
+
+        function removeOpenRow(rowId) {
+          const tableBody = document.getElementById("room-open-rows");
+          if (!tableBody || !rowId) return;
+          const row = Array.from(tableBody.querySelectorAll("tr[data-row-id]")).find(function (candidate) {
+            return candidate.dataset.rowId === String(rowId);
+          });
+          if (row) {
+            row.remove();
+          }
+          if (!tableBody.querySelector("tr[data-row-id]")) {
+            const columnCount =
+              4 +
+              ({{ 'true' if room_table.show_column_progression else 'false' }} ? 1 : 0) +
+              ({{ 'true' if room_table.show_column_receiver else 'false' }} ? 1 : 0) +
+              ({{ 'true' if room_table.show_column_item else 'false' }} ? 1 : 0);
+            tableBody.innerHTML = '<tr><td colspan="' + columnCount + '" style="padding:10px;color:#94a3b8;">No unchecked rows found.</td></tr>';
+          } else {
+            restripeOpenRows(tableBody);
+          }
+        }
+
+        if (adminModal && adminMessageEl && adminRowIdInput && adminFillerForm) {
+          document.addEventListener("click", function (event) {
+            const buttonEl = event.target.closest(".admin-mark-filler-trigger");
+            if (!buttonEl) return;
+              const location = (buttonEl.dataset.location || "").trim();
+              const rowId = (buttonEl.dataset.rowId || "").trim();
+              if (!rowId) return;
+              adminMessageEl.textContent =
+                "Have you checked this item at " + location + "? Do you want to mark it as filler?";
+              adminRowIdInput.value = rowId;
+              adminModal.style.display = "flex";
+              adminModal.setAttribute("aria-hidden", "false");
+              if (adminConfirmButton) {
+                adminConfirmButton.focus();
+              }
+          });
+
+          if (adminCancelButton) {
+            adminCancelButton.addEventListener("click", closeAdminModal);
+          }
+
+          adminModal.addEventListener("click", function (event) {
+            if (event.target === adminModal) {
+              closeAdminModal();
+            }
+          });
+
+          document.addEventListener("keydown", function (event) {
+            if (event.key === "Escape") {
+              closeAdminModal();
+            }
+          });
+
+          adminFillerForm.addEventListener("submit", function (event) {
+            event.preventDefault();
+            const markedRowId = adminRowIdInput.value;
+            const formData = new FormData(adminFillerForm);
+            if (event.submitter && event.submitter.name === "mark_status") {
+              formData.set("mark_status", event.submitter.value);
+            }
+            const finishLiveMutation = window.roomLiveUpdates ? window.roomLiveUpdates.beginMutation() : function () {};
+            fetch(adminFillerForm.action, {
+              method: "POST",
+              body: formData,
+              credentials: "same-origin",
+            })
+              .then(async (response) => {
+                if (response.ok) {
+                  closeAdminModal();
+                  removeOpenRow(markedRowId);
+                  return;
+                }
+                const errorText = (await response.text()) || "Could not mark the location as filler.";
+                alert(errorText);
+              })
+              .catch(() => {
+                alert("Could not mark the location as filler.");
+            }).finally(finishLiveMutation);
+          });
+        }
+
+        const reviewModal = document.getElementById("admin-review-filler-modal");
+        const reviewMessageEl = document.getElementById("admin-review-filler-message");
+        const reviewRowIdInput = document.getElementById("admin-review-filler-row-id");
+        const reviewDecisionInput = document.getElementById("admin-review-filler-decision");
+        const reviewForm = document.getElementById("admin-review-filler-form");
+        const reviewConfirmButton = document.getElementById("admin-review-filler-confirm");
+        const reviewRejectButton = document.getElementById("admin-review-filler-reject");
+
+        function closeReviewModal() {
+          if (!reviewModal) return;
+          reviewModal.style.display = "none";
+          reviewModal.setAttribute("aria-hidden", "true");
+          if (reviewRowIdInput) reviewRowIdInput.value = "";
+          if (reviewDecisionInput) reviewDecisionInput.value = "";
+        }
+
+        function submitReviewDecision(decision) {
+          if (!reviewForm || !reviewDecisionInput) return;
+          const reviewedRowId = reviewRowIdInput ? reviewRowIdInput.value : "";
+          reviewDecisionInput.value = decision;
+          const formData = new FormData(reviewForm);
+          const finishLiveMutation = window.roomLiveUpdates ? window.roomLiveUpdates.beginMutation() : function () {};
+          fetch(reviewForm.action, {
+            method: "POST",
+            body: formData,
+            credentials: "same-origin",
+          })
+            .then(async (response) => {
+              if (response.ok) {
+                closeReviewModal();
+                if (decision === "reject") {
+                  removeOpenRow(reviewedRowId);
+                }
+                return;
+              }
+              const errorText = (await response.text()) || "Could not review the filler.";
+              alert(errorText);
+            })
+            .catch(() => {
+              alert("Could not review the filler.");
+            }).finally(finishLiveMutation);
+        }
+
+        if (reviewModal && reviewRowIdInput && reviewDecisionInput && reviewForm) {
+          document.addEventListener("click", function (event) {
+            const buttonEl = event.target.closest(".admin-review-filler-trigger");
+            if (!buttonEl) return;
+              const rowId = (buttonEl.dataset.rowId || "").trim();
+              const location = (buttonEl.dataset.location || "").trim();
+              const isProgression = (buttonEl.dataset.isProgression || "") === "1";
+              if (!rowId) return;
+              reviewRowIdInput.value = rowId;
+              if (reviewMessageEl) {
+                if (isProgression) {
+                  reviewMessageEl.textContent =
+                    "This check at " + location + " is progression and currently marked as filler. Confirm keeps it as filler, Reject returns it to the list.";
+                } else {
+                  reviewMessageEl.textContent =
+                    "This check at " + location + " is marked as filler. Confirm keeps it as filler, Reject returns it to the list.";
+                }
+              }
+              reviewModal.style.display = "flex";
+              reviewModal.setAttribute("aria-hidden", "false");
+              if (reviewRejectButton) {
+                reviewRejectButton.focus();
+              }
+          });
+
+          if (reviewConfirmButton) {
+            reviewConfirmButton.addEventListener("click", function () {
+              submitReviewDecision("confirm");
+            });
+          }
+          if (reviewRejectButton) {
+            reviewRejectButton.addEventListener("click", function () {
+              submitReviewDecision("reject");
+            });
+          }
+
+          reviewModal.addEventListener("click", function (event) {
+            if (event.target === reviewModal) {
+              closeReviewModal();
+            }
+          });
+
+          document.addEventListener("keydown", function (event) {
+            if (event.key === "Escape") {
+              closeReviewModal();
+            }
+          });
+        }
+      })();
+    </script>
+  </section>
+{% endblock %}
+

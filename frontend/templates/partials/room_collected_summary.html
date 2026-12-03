@@ -1,0 +1,32 @@
+{% if show_summary %}
+    <aside class="room-summary" style="position:fixed;top:96px;right:24px;width:320px;padding:12px;border:1px solid #334155;border-radius:10px;background:#0f172a;max-height:calc(100vh - 120px);overflow:auto;">
+      <h3 style="margin:0 0 10px;font-size:1.25rem;color:#e2e8f0;">Summary</h3>
+      <table style="width:100%;border-collapse:collapse;font-size:0.9rem;">
+        <thead>
+          <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
+            <th style="text-align:left;padding:6px;white-space:normal;overflow-wrap:anywhere;word-break:break-word;">Sphere</th>
+            <th style="text-align:left;padding:6px;white-space:nowrap;">Unfound</th>
+            <th style="text-align:left;padding:6px;white-space:nowrap;">Found</th>
+            <th style="text-align:left;padding:6px;white-space:nowrap;">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in room_table.summary.rows %}
+            <tr style="border-bottom:1px solid #1e293b;">
+              <td style="padding:6px;color:#e2e8f0;white-space:pre-line;overflow-wrap:anywhere;word-break:break-word;">{{ row.sphere_label }}</td>
+              <td style="padding:6px;color:#e2e8f0;">{{ row.checks_left_display }}</td>
+              <td style="padding:6px;color:#e2e8f0;">{{ row.found_display }}</td>
+              <td style="padding:6px;color:#e2e8f0;">{{ row.total }}</td>
+            </tr>
+          {% endfor %}
+          <tr>
+            <td style="padding:6px;color:#e2e8f0;font-weight:700;">Summary</td>
+            {% set summary_checks_left = room_table.summary.total_checks - room_table.summary.total_found %}
+            <td style="padding:6px;color:#e2e8f0;font-weight:700;">{{ "None" if summary_checks_left == 0 else summary_checks_left }}</td>
+            <td style="padding:6px;color:#e2e8f0;font-weight:700;">{{ room_table.summary.total_found }}</td>
+            <td style="padding:6px;color:#e2e8f0;font-weight:700;">{{ room_table.summary.total_checks }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </aside>
+{% endif %}

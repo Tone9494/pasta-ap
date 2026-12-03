@@ -1,0 +1,38 @@
+
+          {% set row_group = namespace(prev_key='', stripe=0) %}
+          {% for row in room_table.rows %}
+            {% set row_color = '#c084fc' if room_table.filler_scope == 'marked' and row.check_status == 'Bugged' else '#e2e8f0' %}
+            {% set current_group_key = (row.sphere|string) ~ '|' ~ row.finder %}
+            {% if row_group.prev_key and current_group_key != row_group.prev_key %}
+              {% set row_group.stripe = 1 - row_group.stripe %}
+            {% endif %}
+            {% set row_group.prev_key = current_group_key %}
+            {% set row_bg = '#0f172a' if row_group.stripe == 0 else '#132033' %}
+            <tr data-row-id="{{ row.id }}" style="border-bottom:1px solid #1e293b;background:{{ row_bg }};">
+              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};">{{ row.sphere }}</td>
+              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};">{{ row.finder }}</td>
+              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};white-space:normal;overflow-wrap:anywhere;word-break:break-word;">
+                <div style="display:flex;align-items:flex-start;gap:8px;">
+                {% if row.finder in room_table.claimed_slots %}
+                  <button
+                    type="button"
+                    class="mark-filler-trigger"
+                    data-row-id="{{ row.id }}"
+                    data-location="{{ row.location }}"
+                    data-filler-action="{{ 'return' if room_table.filler_scope == 'marked' else 'mark' }}"
+                    aria-label="{{ 'Return filler to open locations' if room_table.filler_scope == 'marked' else 'Mark location as filler' }}"
+                    title="{{ 'Return to open locations' if room_table.filler_scope == 'marked' else 'Mark as filler' }}"
+                    style="flex:0 0 auto;border:1px solid #334155;background:#0f172a;color:{{ row_color }};border-radius:6px;padding:2px 8px;cursor:pointer;font-size:1.1rem;line-height:1;"
+                  >&#x1F5D1;</button>
+                {% endif %}
+                  <span style="min-width:0;">{{ row.location }}</span>
+                </div>
+              </td>
+              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};white-space:normal;overflow-wrap:anywhere;word-break:break-word;">{{ row.game }}</td>
+            </tr>
+          {% endfor %}
+          {% if not room_table.rows %}
+            <tr>
+              <td colspan="4" style="padding:10px;color:#94a3b8;">{{ 'No marked fillers found.' if room_table.filler_scope == 'marked' else 'No unchecked rows found.' }}</td>
+            </tr>
+          {% endif %}

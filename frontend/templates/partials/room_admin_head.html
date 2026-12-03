@@ -1,0 +1,24 @@
+
+          <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
+            <th style="text-align:left;padding:8px;white-space:nowrap;min-width:120px;">Sphere</th>
+            <th style="text-align:left;padding:8px;white-space:nowrap;min-width:140px;">Finder</th>
+            {% if room_table.show_column_receiver %}
+            <th style="text-align:left;padding:8px;">
+              Receiver
+            </th>
+            {% endif %}
+            {% if room_table.show_column_item %}
+            <th style="text-align:left;padding:8px;min-width:180px;">
+              Item
+            </th>
+            {% endif %}
+            <th style="text-align:left;padding:8px;min-width:180px;">
+              Location
+            </th>
+            {% if room_table.show_column_progression %}
+            <th style="text-align:left;padding:8px;white-space:nowrap;min-width:140px;">Progression</th>
+            {% endif %}
+            <th style="text-align:left;padding:8px;min-width:180px;">
+              Game
+            </th>
+          </tr>

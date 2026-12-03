@@ -1,0 +1,298 @@
+{% extends "base.html" %}
+{% block title %}Dashboard | PASTA{% endblock %}
+{% block content %}
+  <section class="card">
+    <h2 style="text-align:center;">Dashboard</h2>
+    {% if message %}
+      <p style="margin: 0 0 14px; color: #fca5a5;">{{ message }}</p>
+    {% endif %}
+
+    <form method="post" action="{{ '/dashboard/create' if show_create_form else '/dashboard/open' }}" {% if show_create_form %}enctype="multipart/form-data"{% endif %}>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0;">
+        <label for="tracker-link-input" style="flex:0 0 160px;white-space:nowrap;">Tracker-Link</label>
+        <input
+          id="tracker-link-input"
+          name="tracker_link"
+          type="url"
+          value="{{ tracker_link_value or '' }}"
+          placeholder="https://archipelago.gg/tracker/c401fQ3LrRietTyfzYdpMg"
+          style="flex:1 1 420px;max-width:100%;padding:10px 12px;border-radius:10px;border:1px solid #374151;background:#0f172a;color:#e5e7eb;"
+          required
+        >
+        {% if not show_create_form %}
+          <button class="btn btn-inline" type="submit">Open</button>
+        {% endif %}
+      </div>
+
+      {% if show_create_form %}
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px;">
+          <label for="archipelago-file-input" style="flex:0 0 160px;white-space:nowrap;">Room File</label>
+          <input
+            id="archipelago-file-input"
+            name="room_file"
+            type="file"
+            accept=".archipelago,.zip,application/zip,application/octet-stream"
+            style="flex:1 1 420px;max-width:100%;padding:10px 12px;border-radius:10px;border:1px solid #374151;background:#0f172a;color:#e5e7eb;"
+            required
+          >
+        </div>
+        <p style="margin:0 0 16px 122px;color:#9ca3af;font-size:0.92rem;">
+          Upload a `.archipelago` file or a `.zip` that contains exactly one `.archipelago` file.
+        </p>
+        <div style="display:flex;justify-content:center;margin:0 0 4px;">
+          <button class="btn btn-inline" type="submit">Create</button>
+        </div>
+      {% endif %}
+    </form>
+
+    {% if current_user %}
+      <h3 style="margin:22px 0 10px;">Followed Rooms</h3>
+      <div id="followed-rooms-list" style="display:flex;flex-direction:column;gap:8px;">
+        {% if followed_rooms %}
+          {% for room in followed_rooms %}
+            {% set status_color = '#9ca3af' %}
+            {% if room.room_status == 'ready' %}
+              {% set status_color = '#22c55e' %}
+            {% elif room.room_status == 'generating' %}
+              {% set status_color = '#f59e0b' %}
+            {% elif room.room_status == 'new' %}
+              {% set status_color = '#3b82f6' %}
+            {% elif room.room_status == 'done' %}
+              {% set status_color = '#a78bfa' %}
+            {% elif room.room_status == 'failed' %}
+              {% set status_color = '#ef4444' %}
+            {% elif room.room_status == 'stale' %}
+              {% set status_color = '#eab308' %}
+            {% endif %}
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
+              <div style="min-width:180px;">
+                {% if room.can_open %}
+                  <a href="{{ room.room_url }}" style="color:#93c5fd;text-decoration:none;">{{ room.room_name }}</a>
+                {% else %}
+                  <span style="color:#cbd5e1;">{{ room.room_name }}</span>
+                {% endif %}
+              </div>
+              <div style="min-width:180px;color:#cbd5e1;">{{ room.creator_username }}</div>
+              <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:{{ status_color }};color:#0b1220;font-weight:600;text-transform:uppercase;font-size:0.78rem;">
+                {{ room.room_status }}
+              </div>
+              <div style="margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                {% if room.room_status == 'failed' and room.is_admin %}
+                  <button type="button" class="btn nav failed-room-info-button" data-room-id="{{ room.room_id }}" data-tracker-link="{{ room.tracker_link }}" data-generation-error="{{ room.generation_error }}">Info</button>
+                {% endif %}
+                {% if room.can_open and room.is_admin %}
+                  <a href="{{ room.manage_room_url }}" class="btn nav">Manage Room</a>
+                {% endif %}
+                {% if room.is_admin %}
+                  <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#22c55e;color:#052e16;font-weight:700;font-size:0.78rem;">
+                    Admin
+                  </div>
+                {% endif %}
+              </div>
+            </div>
+          {% endfor %}
+        {% endif %}
+      </div>
+      <p id="followed-rooms-empty" style="margin:0;color:#94a3b8;{% if followed_rooms %}display:none;{% endif %}">No followed rooms yet.</p>
+
+      <div id="failed-room-info-modal" style="display:none;position:fixed;inset:0;z-index:120;background:rgba(2,6,23,0.72);padding:24px;overflow:auto;">
+        <div style="margin:30px auto;max-width:760px;background:#0b1220;border:1px solid #334155;border-radius:12px;padding:16px;">
+          <h3 style="margin:0 0 12px;color:#e2e8f0;">Failed Room Info</h3>
+          <label style="display:block;margin:0 0 6px;color:#cbd5e1;">Generation Error</label>
+          <textarea id="failed-room-generation-error" rows="6" readonly style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid #374151;background:#111827;color:#fecaca;margin-bottom:12px;"></textarea>
+
+          <form id="failed-room-create-form" method="post" action="{{ url_for('create_failed_tracker_room') }}" enctype="multipart/form-data" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="failed_room_id" id="failed-room-id-create" value="">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
+              <label for="failed-room-tracker-link-input" style="flex:0 0 120px;color:#cbd5e1;">Tracker-Link</label>
+              <input id="failed-room-tracker-link-input" name="tracker_link" type="url" required style="flex:1 1 420px;max-width:100%;padding:10px 12px;border-radius:10px;border:1px solid #374151;background:#0f172a;color:#e5e7eb;">
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <label for="failed-room-file-input" style="flex:0 0 120px;color:#cbd5e1;">Room File</label>
+              <input id="failed-room-file-input" name="room_file" type="file" accept=".archipelago,.zip,application/zip,application/octet-stream" required style="flex:1 1 420px;max-width:100%;padding:10px 12px;border-radius:10px;border:1px solid #374151;background:#0f172a;color:#e5e7eb;">
+            </div>
+          </form>
+
+          <form id="failed-room-delete-form" method="post" action="{{ url_for('delete_failed_tracker_room') }}" style="display:none;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="failed_room_id" id="failed-room-id-delete" value="">
+          </form>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+            <button type="submit" form="failed-room-create-form" class="btn nav">Create</button>
+            <button type="submit" form="failed-room-delete-form" class="btn nav" style="border-color:#dc2626;background:#7f1d1d;color:#fee2e2;">Delete</button>
+            <button type="button" id="failed-room-close-button" class="btn nav">Close</button>
+          </div>
+        </div>
+      </div>
+
+      <script>
+        (function () {
+          const listEl = document.getElementById("followed-rooms-list");
+          const emptyEl = document.getElementById("followed-rooms-empty");
+          const modalEl = document.getElementById("failed-room-info-modal");
+          const closeButtonEl = document.getElementById("failed-room-close-button");
+          const generationErrorEl = document.getElementById("failed-room-generation-error");
+          const trackerLinkInputEl = document.getElementById("failed-room-tracker-link-input");
+          const failedRoomIdCreateEl = document.getElementById("failed-room-id-create");
+          const failedRoomIdDeleteEl = document.getElementById("failed-room-id-delete");
+          if (!listEl || !emptyEl || !modalEl || !closeButtonEl || !generationErrorEl || !trackerLinkInputEl || !failedRoomIdCreateEl || !failedRoomIdDeleteEl) return;
+
+          const endpoint = "{{ url_for('dashboard_followed_rooms') }}";
+          const initialRooms = {{ (followed_rooms or [])|tojson }};
+          const statusColors = {
+            ready: "#22c55e",
+            generating: "#f59e0b",
+            new: "#3b82f6",
+            done: "#a78bfa",
+            failed: "#ef4444",
+            stale: "#eab308",
+          };
+          const FINAL_STATUSES = new Set(["ready", "done", "failed", "stale"]);
+          let pollIntervalId = null;
+
+          function escapeHtml(value) {
+            return String(value || "")
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/\"/g, "&quot;")
+              .replace(/'/g, "&#39;");
+          }
+
+          function renderRooms(rooms) {
+            if (!Array.isArray(rooms) || rooms.length === 0) {
+              listEl.innerHTML = "";
+              emptyEl.style.display = "block";
+              return;
+            }
+
+            emptyEl.style.display = "none";
+            listEl.innerHTML = rooms.map((room) => {
+              const status = String(room.room_status || "new").toLowerCase();
+              const statusColor = statusColors[status] || "#9ca3af";
+              const roomName = escapeHtml(room.room_name || "Temp Room");
+              const creatorName = escapeHtml(room.creator_username || "");
+              const statusLabel = escapeHtml(status);
+              const roomUrl = escapeHtml(room.room_url || "");
+              const manageRoomUrl = escapeHtml(room.manage_room_url || "");
+              const trackerLink = escapeHtml(room.tracker_link || "");
+              const generationError = escapeHtml(room.generation_error || "");
+              const roomId = Number(room.room_id || 0);
+
+              const roomNameHtml = room.can_open
+                ? '<a href="' + roomUrl + '" style="color:#93c5fd;text-decoration:none;">' + roomName + "</a>"
+                : '<span style="color:#cbd5e1;">' + roomName + "</span>";
+              const manageHtml = (room.can_open && room.is_admin && manageRoomUrl)
+                ? '<a href="' + manageRoomUrl + '" class="btn nav">Manage Room</a>'
+                : "";
+              const infoHtml = (status === "failed" && room.is_admin && roomId > 0)
+                ? '<button type="button" class="btn nav failed-room-info-button" data-room-id="' + roomId + '" data-tracker-link="' + trackerLink + '" data-generation-error="' + generationError + '">Info</button>'
+                : "";
+              const adminHtml = room.is_admin
+                ? '<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#22c55e;color:#052e16;font-weight:700;font-size:0.78rem;">Admin</div>'
+                : "";
+              const actionsHtml = (room.is_admin || infoHtml || manageHtml)
+                ? '<div style="margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' + infoHtml + manageHtml + adminHtml + "</div>"
+                : "";
+
+              return (
+                '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid #334155;border-radius:10px;background:#0f172a;">' +
+                  '<div style="min-width:180px;">' + roomNameHtml + "</div>" +
+                  '<div style="min-width:180px;color:#cbd5e1;">' + creatorName + "</div>" +
+                  '<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:' + statusColor + ';color:#0b1220;font-weight:600;text-transform:uppercase;font-size:0.78rem;">' + statusLabel + "</div>" +
+                  actionsHtml +
+                "</div>"
+              );
+            }).join("");
+          }
+
+          function openFailedRoomModal(buttonEl) {
+            if (!buttonEl) return;
+            const roomId = String(buttonEl.getAttribute("data-room-id") || "").trim();
+            if (!roomId) return;
+            failedRoomIdCreateEl.value = roomId;
+            failedRoomIdDeleteEl.value = roomId;
+            trackerLinkInputEl.value = String(buttonEl.getAttribute("data-tracker-link") || "").trim();
+            generationErrorEl.value = String(buttonEl.getAttribute("data-generation-error") || "").trim();
+            modalEl.style.display = "block";
+          }
+
+          function closeFailedRoomModal() {
+            modalEl.style.display = "none";
+          }
+
+          function hasActiveRooms(rooms) {
+            if (!Array.isArray(rooms) || rooms.length === 0) {
+              return false;
+            }
+            return rooms.some((room) => {
+              const status = String(room.room_status || "").trim().toLowerCase();
+              return !FINAL_STATUSES.has(status);
+            });
+          }
+
+          function stopPolling() {
+            if (pollIntervalId === null) return;
+            window.clearInterval(pollIntervalId);
+            pollIntervalId = null;
+          }
+
+          function startPolling() {
+            if (pollIntervalId !== null) return;
+            pollIntervalId = window.setInterval(refreshRooms, 1500);
+          }
+
+          function syncPolling(rooms) {
+            if (hasActiveRooms(rooms)) {
+              startPolling();
+              return;
+            }
+            stopPolling();
+          }
+
+          async function refreshRooms() {
+            try {
+              const response = await fetch(endpoint, {
+                method: "GET",
+                headers: { "Accept": "application/json" },
+                cache: "no-store",
+              });
+              if (!response.ok) return;
+              const payload = await response.json();
+              const rooms = payload.rooms || [];
+              renderRooms(rooms);
+              syncPolling(rooms);
+            } catch (_err) {
+              // Keep current dashboard view if polling fails.
+            }
+          }
+
+          listEl.addEventListener("click", function (event) {
+            const target = event.target;
+            if (!(target instanceof Element)) return;
+            const infoButton = target.closest(".failed-room-info-button");
+            if (!infoButton) return;
+            openFailedRoomModal(infoButton);
+          });
+
+          closeButtonEl.addEventListener("click", closeFailedRoomModal);
+          modalEl.addEventListener("click", function (event) {
+            if (event.target === modalEl) {
+              closeFailedRoomModal();
+            }
+          });
+
+          renderRooms(initialRooms);
+          syncPolling(initialRooms);
+          if (hasActiveRooms(initialRooms)) {
+            refreshRooms();
+          }
+        })();
+      </script>
+    {% endif %}
+  </section>
+{% endblock %}
+

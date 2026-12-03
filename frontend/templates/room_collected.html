@@ -1,0 +1,248 @@
+{% extends "base.html" %}
+{% block title %}Collected | PASTA{% endblock %}
+{% block styles %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='room.css') }}">
+{% endblock %}
+{% block content %}
+  {% set show_summary = room_table.user_summary_mode|default('standard') != 'hidden' %}
+  <style>
+    .content-wrap {
+      width: min(1650px, 100%);
+      overflow-x: auto;
+      padding-right: {{ '320px' if show_summary else '0' }};
+      padding-right: var(--room-summary-space, {{ '320px' if show_summary else '0' }});
+    }
+    .room-table-scroll {
+      max-height: calc(100vh - 320px);
+    }
+    .room-table {
+      min-width: 1180px;
+    }
+    @media (max-width: 1600px) {
+      .content-wrap {
+        padding-right: 0;
+      }
+      .room-summary {
+        display: none;
+      }
+      .summary-hidden-warning {
+        display: block;
+      }
+    }
+  </style>
+  {% if show_summary %}
+  <div class="summary-hidden-warning" data-summary-hidden-warning>
+    Summary is hidden because the screen is too narrow.
+    <button type="button" class="summary-warning-dismiss" data-summary-warning-dismiss aria-label="Dismiss summary warning">x</button>
+  </div>
+  <script src="{{ url_for('static', filename='room_summary_warning.js') }}"></script>
+  <script>
+    window.initializeRoomSummaryWarning(document.querySelector("[data-summary-hidden-warning]"));
+  </script>
+  {% endif %}
+  <script id="room-live-config" type="application/json">{{ room_live_config|tojson }}</script>
+  <section class="card" style="position:relative;overflow:visible;">
+    <div id="room-heading">{% include "partials/room_collected_heading.html" %}</div>
+    <div style="margin:8px 0 0;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;">
+      <span style="color:#94a3b8;font-size:0.9rem;">Last update: <strong id="last-room-update-label" data-utc="{{ room.last_update_iso or '' }}" style="color:#e2e8f0;">-</strong></span>
+      <button
+        type="button"
+        id="trigger-room-refresh"
+        class="btn nav"
+        style="padding:6px 12px;"
+        data-refresh-pending="{{ '1' if room.refresh_request_pending else '0' }}"
+        data-status-url="{{ url_for('room_refresh_status', room_seed=room.seed) }}"
+      >
+        <span class="refresh-label">Refresh</span><span class="refresh-spinner" aria-hidden="true"></span>
+      </button>
+    </div>
+    <div
+      id="tablet-landscape-hint"
+      style="display:none;margin:12px auto 0;max-width:620px;padding:10px 12px;border:1px solid #92400e;background:#3b2b12;color:#fde68a;border-radius:10px;text-align:center;font-weight:600;"
+    >
+      Best tablet experience: please use landscape orientation.
+    </div>
+
+    <div style="margin:10px 0 0;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+      {% if is_admin_route %}
+        <a class="btn nav" href="{{ url_for('room_admin_all', room_seed=room.seed) }}">Show Open Locations</a>
+        <a class="btn nav" href="{{ url_for('room_admin_collected', room_seed=room.seed) }}" style="background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;">Show collected Locations</a>
+        <a class="btn nav" href="{{ url_for('room_admin_marked', room_seed=room.seed) }}">Show marked Fillers</a>
+      {% else %}
+        <a class="btn nav" href="{{ url_for('room_user_all', room_seed=room.seed) }}">Show Open Locations</a>
+        <a class="btn nav" href="{{ url_for('room_user_collected', room_seed=room.seed) }}" style="background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;">Show collected Locations</a>
+        <a class="btn nav" href="{{ url_for('room_user_marked', room_seed=room.seed) }}">Show marked Fillers</a>
+      {% endif %}
+    </div>
+    <div id="room-limit-region">{% include "partials/room_collected_limit.html" %}</div>
+
+    <form method="post" action="{{ url_for(room_table.current_route_endpoint, room_seed=room.seed) }}" class="collected-toolbar">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>
+        Sort by
+        <select name="sort_by">
+          {% set current_sort_by = room_table.sort_by or 'sphere' %}
+          <option value="sphere" {% if current_sort_by == 'sphere' %}selected{% endif %}>Sphere</option>
+          <option value="finder" {% if current_sort_by == 'finder' %}selected{% endif %}>Finder</option>
+          <option value="receiver" {% if current_sort_by == 'receiver' %}selected{% endif %}>Receiver</option>
+          <option value="item" {% if current_sort_by == 'item' %}selected{% endif %}>Item</option>
+          <option value="location" {% if current_sort_by == 'location' %}selected{% endif %}>Location</option>
+          <option value="progression" {% if current_sort_by == 'progression' %}selected{% endif %}>Progression</option>
+          <option value="game" {% if current_sort_by == 'game' %}selected{% endif %}>Game</option>
+        </select>
+      </label>
+      <label>
+        Direction
+        <select name="sort_dir">
+          {% set current_sort_dir = room_table.sort_dir or 'asc' %}
+          <option value="asc" {% if current_sort_dir == 'asc' %}selected{% endif %}>Ascending</option>
+          <option value="desc" {% if current_sort_dir == 'desc' %}selected{% endif %}>Descending</option>
+        </select>
+      </label>
+      <label>
+        Slot Match
+        <select name="filter_slot_match">
+          {% set current_slot_match = room_table.filter_slot_match or 'both' %}
+          <option value="finder" {% if current_slot_match == 'finder' %}selected{% endif %}>Finder</option>
+          <option value="receiver" {% if current_slot_match == 'receiver' %}selected{% endif %}>Receiver</option>
+          <option value="both" {% if current_slot_match == 'both' %}selected{% endif %}>Both</option>
+        </select>
+      </label>
+      <label>
+        Slots
+        <details class="finder-popout">
+          <summary>
+            {% set finder_count = room_table.filter_finders|length %}
+            Select Slots{% if finder_count > 0 %} ({{ finder_count }}){% endif %}
+          </summary>
+          <div class="finder-panel">
+            <input class="finder-search" type="search" placeholder="Search slots..." aria-label="Search slots" autocomplete="off">
+            <input type="hidden" name="filter_finder_mine" value="0">
+            <label class="finder-option mine">
+              <input id="filter-finder-all" type="checkbox">
+              All
+            </label>
+            <label class="finder-option mine">
+              <input id="filter-finder-mine" type="checkbox" name="filter_finder_mine" value="1" {% if room_table.filter_finder_mine %}checked{% endif %}>
+              Mine
+            </label>
+            {% for finder_value in room_table.finder_display_options %}
+              <label class="finder-option">
+                <input
+                  type="checkbox"
+                  name="filter_finder"
+                  value="{{ finder_value }}"
+                  data-is-mine="{% if finder_value in room_table.claimed_slots %}1{% else %}0{% endif %}"
+                  {% if finder_value in room_table.filter_finders %}checked{% endif %}
+                >
+                {{ finder_value }}
+              </label>
+            {% endfor %}
+          </div>
+        </details>
+      </label>
+      <label>
+        Progression
+        <details class="finder-popout progression-popout">
+          <summary>
+            {% set progression_count = room_table.filter_progression_values|length %}
+            Select Progression{% if progression_count > 0 %} ({{ progression_count }}){% endif %}
+          </summary>
+          <div class="finder-panel">
+            {% for progression_value in room_table.filter_options.progressions %}
+              <label class="finder-option">
+                <input
+                  type="checkbox"
+                  name="filter_progression"
+                  value="{{ progression_value }}"
+                  {% if progression_value in room_table.filter_progression_values %}checked{% endif %}
+                >
+                {{ room_table.progression_filter_labels.get(progression_value, progression_value|title) }}
+              </label>
+            {% endfor %}
+          </div>
+        </details>
+      </label>
+      {% set sphere_min_bound = 1 %}
+      {% set sphere_max_bound = room_table.filter_options.spheres|last if room_table.filter_options.spheres else 1 %}
+      <div class="sphere-range-inline">
+        <label>
+          Min Sphere
+          <input id="sphere-min-input" type="number" name="filter_sphere_min" value="{{ room_table.filter_sphere_min }}" min="{{ sphere_min_bound }}" max="{{ sphere_max_bound }}">
+        </label>
+        {% if sphere_max_bound > 1 %}
+        <div class="range-wrap">
+          <span style="display:block;color:#e2e8f0;font-size:0.85rem;margin-bottom:4px;">Sphere Range</span>
+          <div class="range-track">
+            <input
+              id="sphere-min-range"
+              type="range"
+              min="{{ sphere_min_bound }}"
+              max="{{ sphere_max_bound }}"
+              value="{{ room_table.filter_sphere_min or sphere_min_bound }}"
+            >
+            <input
+              id="sphere-max-range"
+              type="range"
+              min="{{ sphere_min_bound }}"
+              max="{{ sphere_max_bound }}"
+              value="{{ room_table.filter_sphere_max or sphere_max_bound }}"
+            >
+          </div>
+        </div>
+        {% endif %}
+        <label>
+          Max Sphere
+          <input id="sphere-max-input" type="number" name="filter_sphere_max" value="{{ room_table.filter_sphere_max }}" min="{{ sphere_min_bound }}" max="{{ sphere_max_bound }}">
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="btn nav quick-slot-filter" data-slot-filter="mine">Mine</button>
+        <button type="button" class="btn nav quick-slot-filter" data-slot-filter="all">All</button>
+        <button type="submit" name="filter_action" value="apply" class="btn nav" style="margin-left:10px;">Apply</button>
+        <button type="submit" name="filter_action" value="clear" class="btn nav">Clear</button>
+      </div>
+    </form>
+
+    <div style="margin-top:18px;">
+      <div class="room-table-scroll">
+        <table class="room-table">
+          <thead>{% include "partials/room_collected_head.html" %}</thead>
+          <tbody id="room-open-rows">{% include "partials/room_collected_rows.html" %}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="room-summary-region">{% include "partials/room_collected_summary.html" %}</div>
+
+    <script src="{{ url_for('static', filename='room_filter_controls.js') }}"></script>
+    <script>
+      (function () {
+        const hintEl = document.getElementById("tablet-landscape-hint");
+
+        window.addEventListener("DOMContentLoaded", function () {
+          if (typeof window.initializeRoomRefreshAndTime !== "function") return;
+          window.initializeRoomRefreshAndTime({
+            lastUpdateSelector: "#last-room-update-label",
+            refreshButtonSelector: "#trigger-room-refresh",
+          });
+        });
+
+        function updateHintVisibility() {
+          if (!hintEl) return;
+          const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+          const isTabletWidth = window.matchMedia("(min-width: 768px) and (max-width: 1180px)").matches;
+          const isPortrait = window.matchMedia("(orientation: portrait)").matches;
+          hintEl.style.display = (isTouchDevice && isTabletWidth && isPortrait) ? "block" : "none";
+        }
+
+
+        updateHintVisibility();
+        window.addEventListener("resize", updateHintVisibility);
+        window.addEventListener("orientationchange", updateHintVisibility);
+
+        window.initializeRoomFilterControls(document.querySelector("form.collected-toolbar"));
+      })();
+    </script>
+  </section>
+{% endblock %}

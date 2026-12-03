@@ -1,0 +1,27 @@
+
+    <a
+      class="btn nav"
+      href="{{ url_for(room_table.user_toggle_endpoint, room_seed=room.seed) }}"
+      style="position:absolute;top:16px;left:16px;"
+    >Show User View</a>
+    <a
+      class="btn nav"
+      href="{{ url_for('room_claim', room_seed=room.seed) }}"
+      style="position:absolute;top:16px;right:16px;"
+    >Claim your Slots</a>
+    <div style="display:flex;align-items:center;justify-content:center;gap:10px;">
+      <h2 style="margin:0;text-align:center;font-size:2rem;font-weight:800;">{{ room.room_name_display }}</h2>
+      <a
+        href="{{ url_for('manage_room', room_seed=room.seed) }}"
+        aria-label="Room settings"
+        style="display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:999px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:1.15rem;cursor:pointer;text-decoration:none;"
+      >
+        &#9881;
+      </a>
+    </div>
+    <p style="margin:8px 0 0;text-align:center;color:#94a3b8;font-size:0.95rem;">
+      Created by {{ room.creator_username }}
+    </p>
+    <p style="margin:6px 0 0;text-align:center;">
+      <a href="{{ room.tracker_link }}" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;text-decoration:none;">Go to Tracker</a>
+    </p>

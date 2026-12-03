@@ -1,0 +1,16 @@
+-- Run as admin user (e.g. postgres), replace tracker_user if needed.
+
+GRANT USAGE ON SCHEMA public TO tracker_user;
+GRANT CREATE ON SCHEMA public TO tracker_user;
+
+GRANT SELECT, INSERT, UPDATE, DELETE, REFERENCES
+ON TABLE public.discord_users, public.tracked_rooms, public.tracked_rooms_done, public.website_options, public.room_followers, public.room_options, public.fact_datapackages, public.fact_datapackage_entries, public.room_players, public.performance_jobs, public.performance_requests
+TO tracker_user;
+
+GRANT SELECT
+ON TABLE public.room_latest_player_activity, public.tracker_hosts
+TO tracker_user;
+
+GRANT USAGE, SELECT, UPDATE
+ON SEQUENCE public.tracked_rooms_id_seq, public.fact_datapackages_id_seq, public.fact_datapackage_entries_id_seq, public.room_players_id_seq, public.performance_jobs_id_seq, public.performance_requests_id_seq
+TO tracker_user;

@@ -1,0 +1,335 @@
+# Backend
+
+This is the backend runtime reference. The frontend submits work through shared
+PostgreSQL status and option fields. The backend generates room data, refreshes
+checks, sends releases, synchronizes claims and archives rooms.
+
+## Modules and startup
+
+| Module | Responsibility |
+| --- | --- |
+| `main.py` | Refresh scheduling, release queue, cleanup and helper process management. |
+| `Generate_Room_Data.py` | Upload decoding, tracker validation, reference data and initial room tables/views. |
+| `archi_client.py` | WebSocket connection and `LocationChecks` delivery for a finder slot. |
+| `cheesy_sync.py` | Independent CheesyTracker claim synchronization. |
+| `../shared/trackers.py` | Shared tracker host checks and backend URL helpers. |
+| `../database/tracker_hosts.py` | Direct database lookups for additional tracker hosts. |
+| `../shared/config.py` | Configuration loading and PostgreSQL URL conversion. |
+| `../shared/atomic_files.py` | Same-directory temporary writes and atomic file replacement. |
+| `../shared/performance_metrics.py` | Asynchronous technical measurements. |
+
+Start from the project root with `python backend/main.py`. Dependencies are in
+[requirements.txt](../requirements.txt); backend code uses `requests`, `psycopg`
+and `websockets`. Database setup and role permissions are in the
+[database reference](../database/README.md).
+
+The main process starts the generator and Cheesy helper with the same interpreter.
+Shutdown terminates both helpers, allowing ten seconds before forced termination.
+A stopped Cheesy helper restarts after five seconds. A stopped generator is logged
+and requires restarting the backend. Run exactly one main refresh worker per
+database: refresh queue selection has no worker ownership lock.
+
+## Configuration and tracker access
+
+Configuration comes from project-root `env.txt`, then project-root `.env`, then
+environment variables, with later sources taking precedence. Examples are in
+`env.example.txt`. Normal application startup uses `env.txt`.
+
+| Setting | Use |
+| --- | --- |
+| `DATABASE_URL` | Shared PostgreSQL database; accepts `postgresql://` and `postgresql+psycopg://`. |
+| `DEV` | Defaults to `false`. True disables automatic refresh selection and schedule initialization; manual refreshes and other queues remain active. |
+| `PERFORMANCE_METRICS_ENABLED` | Enables technical measurements; defaults to `true`. |
+| `PERFORMANCE_REQUEST_SAMPLE_RATE` | Shared frontend measurement setting; defaults to `0.10`. |
+| `PERFORMANCE_SLOW_REQUEST_MS` | Shared frontend measurement setting; defaults to `750`. |
+
+The main worker and generator each reuse an HTTP session and database connection.
+The Cheesy helper reuses its HTTP session and reconnects after database failures
+with a five-second delay.
+
+The primary tracker host is always allowed by
+[`shared/trackers.py`](../shared/trackers.py). Every other host is checked against
+`tracker_hosts` using the worker's existing database connection for each operation,
+without a cache. Database lookup failures stop the operation before contacting
+the tracker and follow the operation's existing failure handling. Release host
+checks finish their database transaction before WebSocket communication.
+Backend URL helpers require HTTPS tracker links, preserve tracker-ID case and build:
+
+- `https://<host>/api/static_tracker/<tracker_uid>` for generation validation and archive totals.
+- `https://<host>/api/tracker/<tracker_uid>` for collected checks and activity.
+- `wss://<host>:<room_port>` for releases.
+
+Tracker GET requests use a 30-second timeout without configured HTTP retries.
+Frontend input handling is described in
+[Tracker validation](../frontend/features/core/CORE.md#tracker-validation).
+
+## Room generation
+
+The generator polls `room_extracted_data/` every two seconds when idle. It creates
+this directory and its `done/` and `failed/` subdirectories.
+
+1. Derive the room ID from the filename and claim a matching `new` room with
+   `FOR UPDATE SKIP LOCKED`, committing `generating` before reading the upload.
+   The source must still exist while the row is locked. Prepared JSON uses the
+   same claim operation and is eligible only when no raw upload exists.
+2. Decode `.archipelago` uploads using zlib output bounded to a fixed 256 MiB
+   and a restricted unpickler permitting the required `NetUtils` types, sets, frozensets and
+   `collections.Counter`. Empty, corrupt, truncated or oversized compressed
+   input and multidata format versions greater than 3 are rejected before
+   unpickling. The unpacked limit bounds raw bytes, not JSON or Python memory.
+3. Write `room_<id>.json` with `slot_info`, `locations`, `spheres` and `datapackage`
+   to a temporary file in the same directory, flush and sync it, then atomically
+   replace the destination. Move successfully decoded uploads to `done/`.
+4. Load the prepared JSON once per build attempt and compare each claimable
+   player's game and location total with the static tracker. Mismatches set
+   `failed` and record an English upload error.
+5. Create the room table/indexes, prepare rows from that same payload and refresh
+   reference data. Create players through a shared insert helper, write room rows
+   with PostgreSQL `COPY`, and create the resolved view. Normal slots have no
+   initial alias and are claimable; ItemLink groups use their name as the alias
+   and are not claimable.
+6. Run `ANALYZE`, set `ready`, publish a view revision and schedule the first
+   automatic refresh two minutes after generation.
+
+Slot type 1 is claimable; type 2 is an ItemLink group stored as non-claimable.
+Other types are logged and omitted from player creation. Numeric slot IDs identify
+slots; display names need not be unique. Spheres start at 1, and each location
+needs a sphere mapping.
+
+Datapackages are shared by `(game, checksum)`. New packages receive complete
+item/location mappings, including item code `-1` as `Nothing` when absent.
+Existing IDs and texts remain unchanged; required missing IDs are appended with
+empty text. Unique constraints, conflict-tolerant inserts and subsequent reads
+coordinate concurrent creators. Package changes and room players commit in one
+reference-data transaction. Schema creation, reference data, room rows, view
+creation, analysis and status publication have separate commits; the entire build
+is not one transaction.
+
+Preparation failures attempt to move the owned upload to `failed/` before
+publishing the failure. That status update applies only while the room is
+`generating`; it cannot overwrite a deletion request or a ready room. Unclaimed
+files are left untouched and do not start preparation measurements. A scan with
+no claimed work uses the normal idle delay.
+
+Build failures set `failed` and `generation_error`. Deadlocks roll back the current
+transaction and retry the build up to three times with exponential backoff and
+jitter. The room remains `generating` during retries.
+
+## Data and states
+
+| Object | Contents |
+| --- | --- |
+| `tracked_rooms` | Active room identity, tracker link and lifecycle status. |
+| `room_options` | Queue flags, collected count, revision, schedules, release settings and Cheesy tracker ID. |
+| `room_players` | Numeric slots, claims, datapackage references, collected counters and activity timestamps. |
+| `fact_datapackages` / `fact_datapackage_entries` | Shared game/checksum packages and numeric item/location mappings. |
+| `room_items_<id>` | Sphere, progression, player/item/location references, `check_status`, `checked_at`, `hinted` and `request_release`. |
+| `room_items_view_<id>` | Resolved frontend detail rows, names, aliases and numeric location codes. |
+| `room_latest_player_activity` | Latest player activity timestamp per room. |
+| `tracked_rooms_done` | Independent archive with completion/deletion status, `done_at` and `total_checks`. |
+
+`hinted` is a stored boolean with default `false`. The view displays empty mapping
+texts as `Unknown Item (ID:<code>)` and `Unknown Location (ID:<code>)`.
+The generator creates a partial refresh index on `(location_entry_id,
+finder_player_id) WHERE check_status IS DISTINCT FROM 'Checked'`.
+
+`Open` is open; `Filler` and `Bugged` are marked; `Release` and `Checked` appear as
+collected. Tracker confirmation sets `Checked` and initializes a missing
+`checked_at` using database time. Existing timestamps are preserved. Every status
+other than `Checked`, including `Release`, prevents completion. See
+[Check states and actions](../frontend/features/core/CORE.md#check-states-and-actions).
+
+## Worker and refresh scheduling
+
+On a two-second cooldown, the worker attempts at most one eligible `delete` room
+and one eligible `done` room, then processes signaled releases. Failed attempts
+count toward each status's allowance. Rooms are selected by creation time and ID;
+locked rows are skipped. A backlog is processed over multiple periodic cycles.
+
+A failed cleanup rolls back and leaves the room queued. Its room ID and status
+are excluded for 60 seconds after failure handling, allowing other eligible rooms
+to proceed. Retry deadlines use a monotonic clock in worker-owned memory across
+cycles. Expired entries are pruned and successful cleanup clears its entry.
+Changing status uses that status's own retry eligibility. Restarting the worker
+resets the deadlines and permits an immediate attempt. These limits bound the
+number of attempts; individual HTTP calls, SQL statements and lock waits can
+still delay a cycle.
+
+Schedule initialization runs at most once every 60 seconds when `DEV=false`.
+Each cycle then selects at most one refresh and starts the next cycle without
+idle sleep if work was selected. Archive-total backfill processes up to five
+rows in periodic cycles without a selected refresh.
+
+Manual `request_update` flags take priority, ordered by `last_update` and room ID.
+Automatic work selects the oldest due `next_auto_refresh_at` and room ID. Only
+`ready` and `stale` rooms are eligible. Missing deadlines are initialized to the
+current database time.
+
+Refresh rejects missing or decreasing total check counts. An unchanged total
+updates activity without slot lookup or check-row writes. An increased total
+processes only slots whose collected count increased, matching numeric
+slot/location codes to stored player/location IDs in batches of 2,000. Slot
+counts, activity and the room total are persisted in that order for increased
+totals, including when no slot requires check-row processing or no matching
+check row changes. Tracker totals determine whether checks are new.
+
+Check writes, total/slot counters, activity, deadline, status and successful
+manual-flag completion commit together. Automatic refreshes preserve manual
+requests submitted during their HTTP call. Counter changes publish a view
+revision. Completion cleanup belongs to the same refresh transaction.
+
+`next_auto_refresh_at` stores the deadline; `auto_refresh_no_change_count` stores
+the interval stage:
+
+| Stage | Interval after completion |
+| --- | --- |
+| 0 | 4 minutes |
+| 1 | 4 minutes |
+| 2 | 8 minutes |
+| 3 | 16 minutes |
+| 4 | 30 minutes |
+| 5 | 24 hours |
+
+Fresh checks reset to stage 0 and `ready`. Automatic refreshes without new checks
+advance through stages 1 to 4, capped at 4. Manual refreshes recalculate the
+deadline from completion and retain the stage when no checks are new. Activity
+at least 24 hours old selects stage 5 and `stale`. Stage 0 permits one short
+unchanged follow-up after a release before returning to the daily stage.
+
+Valid upstream timestamps take precedence over observation-time fallbacks.
+Unplayed slots do not hide known old activity. Played slots without usable
+timestamps and rooms without activity history use a conservative local time basis.
+The status label does not independently determine the interval; `ready` and
+`stale` support the same room operations.
+
+Errors preserve the stage, successful update time, activity and status. Retry is
+at least five minutes or the current stage interval after completion, whichever
+is longer; an existing later deadline is preserved. Manual requests remain
+independent of automatic deadlines.
+
+HTTP 404 containing `This page is out of logic!` queues the matching active room
+as `delete` and cancels the refresh. Other HTTP, network and JSON errors do not
+queue deletion.
+
+## Releases
+
+`room_options.release_requested_by_discord_id` signals pending work. The worker
+selects signaled active rooms and uses a session advisory lock named
+`pasta:release:<room_id>` to serialize delivery for each room. Other release
+workers skip an owned room. The lock is released after processing; closing the
+database session also releases it.
+
+A short transaction reloads the requester, credentials and requested checks in
+`Open`, `Filler` or `Bugged`. Checks are grouped by finder player. No database
+transaction or options-row lock spans the WebSocket communication. Each release
+transaction uses a one-second lock timeout and five-second statement timeout.
+
+The WebSocket client connects with slot name, game and room password. Its tag
+contains the initiating admin's normalized Discord display name. After
+`Connected`, it sends deduplicated positive numeric location IDs in
+`LocationChecks`. Delivery completes when the send returns; refresh obtains
+tracker confirmation.
+
+The complete client operation has a fixed 30-second timeout covering opening,
+authentication and sending, including waiting for `Connected`. Unrelated packets
+do not extend the deadline. Cancellation closes the socket with its ten-second
+close timeout; cleanup can therefore extend elapsed time beyond 30 seconds.
+
+`shared/archipelago_protocol.py` formats the normalized tag with the `pasta_`
+prefix and the Connect payload.
+The sender supplies its slot/game, password as received and UUID from
+`uuid.getnode()`. The payload uses protocol version 0.7.6, items handling `0b111`
+and `slot_data=True`. The shared builder performs no connections or identity/
+password normalization. Sender packet parsing and WebSocket orchestration remain
+with `archi_client.py`; frontend connection verification sends Connect only.
+
+The result transaction rechecks the room's active status and tracker identity.
+Successful selected rows become `Release`, preserving `Checked` states and
+timestamps. A failed slot clears only its selected requests, keeps `Bugged` and
+resets other eligible selected rows to `Open`; remaining groups continue.
+Requests added during delivery keep their flags and requester signal. The
+options row is locked before a fresh pending-check query so a request committed
+while the worker waits is also preserved.
+
+At least one successful group resets stage 0 and schedules a refresh one minute
+after completion, preserving room status and pending manual refresh. The signal
+is cleared only when no eligible checks remain pending. An empty signal is
+cleared without sending anything. Missing or invalid ports (outside 1–65535),
+invalid server addresses and invalid selected slot/game/location data finish
+the selected requests as failed without opening a socket; checks remain
+available for another release request.
+
+Unexpected errors roll back database changes and retain pending work. Affected
+rooms wait 60 seconds before retry; a queue-read failure delays release selection
+for 60 seconds. These monotonic deadlines live in worker memory, survive its
+cycles and reset on process restart. External sends are not rolled back by a
+database failure and may be repeated on retry.
+
+## Cheesy claim synchronization
+
+The independent helper consumes `request_cheesy` for `ready` and `stale` rooms.
+The session advisory lock `spheretracker:cheesy_sync:worker` permits one consumer
+per database. An empty queue sleeps for two seconds. Queue reads and HTTP use
+an autocommit connection without holding business transactions open.
+
+The helper creates or reuses `cheesy_tracker_id`, persisting a created ID before
+fetching claims. HTTP uses five-second connect and 30-second read timeouts.
+Claimed entries match `games[].position` to slot IDs and require a valid
+`effective_discord_user_id` and nonempty `effective_discord_username`. Only
+claimable slots receive claims.
+
+Unknown users are inserted with the supplied username; existing profiles are
+preserved. Claims, missing non-admin follows, a revision for changed claims and
+successful flag completion commit together. Invalid or unclaimed entries leave
+existing claims untouched. Room status is preserved.
+
+Writes lock affected players in ID order and revalidate room identity/status and
+the options flag using NOWAIT. Local lock/statement timeouts are one and five
+seconds. Lock/deadlock conflicts retry the cached payload up to three attempts.
+Failure or cancellation clears the flag separately; concurrent requests may
+coalesce. Process interruption can leave a request for restart processing, and
+an interrupted external tracker creation can be repeated.
+
+## Completion and deletion
+
+Cleanup archives completed rooms and rooms queued as `done` or `delete`, drops
+the room view and truncates the room table when present. It then removes
+followers, options, players and the active room before dropping the room table
+as the final SQL step. Emptying checks avoids cascading individual check deletes;
+deferring the table drop keeps its exclusive locks on shared foreign-key targets
+out of the slow player-deletion phase. Player deletion still processes foreign
+keys from other room tables. These steps commit together; errors roll them back.
+Shared datapackages remain available.
+
+The archive has no primary, foreign, unique or check constraints. Cleanup ensures
+the archive table exists. `done_at` records archival time. `total_checks` is the
+sum of positive static-tracker location totals, or 0 when data cannot be fetched
+or parsed. Archived rows with null totals are filled during idle maintenance
+using the same rule.
+
+## Observability
+
+`performance_jobs` records `prepare_upload`, `generate`, `refresh`, `release`,
+`cheesy_sync`, `delete`, `archive` and `backfill`. A `run_token` associates
+start/finish events. Missing observed requests have `request_count=0` and unknown
+queue/total times represented by `NULL`.
+
+Automatic refresh measurements are emitted on completion: successful runs are
+stored when `execution_ms > 5000`; failed/cancelled runs are stored at any duration.
+Manual refreshes and other jobs emit start/finish events. Stored automatic
+refreshes cannot establish overall counts, failure rates or latency distributions.
+
+Refresh phases separate HTTP, JSON, payload processing, slot lookup, batch
+preparation, SQL and metadata. Completion checking, scheduling and commit are
+measured separately. Parent and nested durations must not be added. Check-update
+SQL totaling at least one second produces one log with room ID, job token,
+database backend PID, batch/pair counts, SQL times and changed row count. A log
+before commit does not establish transaction success.
+
+A bounded asynchronous writer uses separate connections, a 250 ms lock timeout
+and a 1,000 ms statement timeout. Each batch acquires distinct job-correlation
+locks in sorted order before writing its events in their original order. The
+batch commits once; any lock or SQL failure aborts the batch transaction.
+Measurement failures drop diagnostics without
+failing application work. Measurements contain controlled labels and timings,
+without payloads, credentials or SQL parameters.

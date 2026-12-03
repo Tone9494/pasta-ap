@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}Maintenance - PASTA{% endblock %}
+
+{% block content %}
+<div class="card">
+  <h2>Maintenance in progress</h2>
+  <p>
+    PASTA is currently undergoing maintenance{% if maintenance.maintenance_finish_time %} and is expected to be available again by
+    <span data-local-datetime="{{ maintenance.maintenance_finish_time.isoformat() }}">{{ maintenance.maintenance_finish_time }}</span>{% endif %}.
+  </p>
+  {% if maintenance.maintenance_reason %}
+    <p>Reason: {{ maintenance.maintenance_reason }}</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,49 @@
+
+    {% if room_table.can_show_admin_view %}
+      <a
+        class="btn nav"
+        href="{{ url_for(room_table.admin_toggle_endpoint, room_seed=room.seed) }}"
+        style="position:absolute;top:16px;left:16px;"
+      >Show Admin View</a>
+    {% endif %}
+    {% if not room_table.is_mobile_view %}
+      <a
+        href="{{ url_for('room_claim', room_seed=room.seed) }}"
+        class="btn nav"
+        style="position:absolute;top:16px;right:16px;margin:0;"
+      >Claim your Slots</a>
+    {% endif %}
+    <div style="display:flex;align-items:center;justify-content:center;gap:10px;">
+      <h2 style="margin:0;text-align:center;font-size:2rem;font-weight:800;">{{ room.room_name_display }}</h2>
+      {% if room_table.is_admin_user_view %}
+        <a
+          href="{{ url_for('manage_room', room_seed=room.seed) }}"
+          aria-label="Room settings"
+          style="display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:999px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:1.15rem;cursor:pointer;text-decoration:none;"
+        >
+          &#9881;
+        </a>
+      {% endif %}
+      {% if current_user and not room_table.is_admin_user_view %}
+        <form
+          method="post"
+          action="{{ url_for('toggle_follow_room', room_seed=room.seed) }}"
+          style="margin:0;"
+        >
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button
+            type="submit"
+            class="btn btn-inline"
+            style="padding:6px 10px;font-size:0.85rem;background:#1f2937;border:1px solid #334155;color:#e5e7eb;"
+          >
+            {{ 'Unfollow Room' if room.is_follower else 'Follow Room' }}
+          </button>
+        </form>
+      {% endif %}
+    </div>
+    <p style="margin:8px 0 0;text-align:center;color:#94a3b8;font-size:0.95rem;">
+      Created by {{ room.creator_username }}
+    </p>
+    <p style="margin:6px 0 0;text-align:center;">
+      <a href="{{ room.tracker_link }}" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;text-decoration:none;">Go to Tracker</a>
+    </p>

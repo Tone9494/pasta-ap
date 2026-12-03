@@ -1,0 +1,832 @@
+{% extends "base.html" %}
+{% block title %}Manage Room | PASTA{% endblock %}
+{% block content %}
+  <style>
+    @keyframes save-pulse {
+      0%,
+      100% {
+        background: #15803d;
+        border-color: #86efac;
+        color: #f0fdf4;
+        box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.25);
+      }
+      50% {
+        background: #22c55e;
+        border-color: #bbf7d0;
+        color: #052e16;
+        box-shadow: 0 0 0 6px rgba(34, 197, 94, 0.12);
+      }
+    }
+    .btn.nav.save-dirty {
+      animation: save-pulse 1.2s ease-in-out infinite;
+      font-weight: 700;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn.nav.save-dirty {
+        animation: none;
+        background: #15803d;
+        border-color: #86efac;
+        color: #f0fdf4;
+      }
+    }
+  </style>
+  <section class="card" style="max-width:1100px;margin:0 auto;position:relative;">
+    <a
+      class="btn nav"
+      href="{{ url_for('room_admin_all', room_seed=room.seed) }}"
+      style="position:absolute;top:16px;right:16px;"
+    >Go to Room</a>
+    <h2 style="margin:0;text-align:center;font-size:2rem;font-weight:800;">
+      Manage {{ room.room_name_display }}
+    </h2>
+
+    <div style="margin-top:18px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+      <a
+        class="btn nav"
+        href="{{ url_for('manage_room', room_seed=room.seed) }}"
+        style="{% if manage_section == 'general' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >General</a>
+      <a
+        class="btn nav"
+        href="{{ url_for('manage_room_admins', room_seed=room.seed) }}"
+        style="{% if manage_section == 'admins' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Manage Admins</a>
+      <a
+        class="btn nav"
+        href="{{ url_for('manage_room_claims', room_seed=room.seed) }}"
+        style="{% if manage_section == 'claims' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Manage Claims</a>
+      <a
+        class="btn nav"
+        href="{{ url_for('manage_room_roundup', room_seed=room.seed) }}"
+        style="{% if manage_section == 'roundup' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Roundup</a>
+      <a
+        class="btn nav"
+        href="{{ url_for('manage_room_release', room_seed=room.seed) }}"
+        style="{% if manage_section == 'release' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
+      >Release</a>
+    </div>
+
+    {% if manage_section == "general" %}
+    <form
+      id="room-settings-form"
+      method="post"
+      action="{{ url_for('manage_room_rename', room_seed=room.seed) }}"
+      style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;"
+    >
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <label for="rename-room-input" style="color:#e2e8f0;min-width:100px;">Roomname</label>
+        <input
+          type="text"
+          id="rename-room-input"
+          name="room_name"
+          value="{{ room.room_name_display }}"
+          maxlength="64"
+          style="flex:1;min-width:220px;padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;"
+        >
+      </div>
+      <div style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <label for="minimal-sphere-shown-select" style="color:#e2e8f0;min-width:300px;">Current Sphere</label>
+        <select
+          id="minimal-sphere-shown-select"
+          name="minimal_sphere_shown"
+          {% if not minimal_sphere_options %}disabled{% endif %}
+          style="padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;"
+        >
+          {% if minimal_sphere_options %}
+            {% for sphere_value in minimal_sphere_options %}
+            <option value="{{ sphere_value }}" {% if minimal_sphere_selected == sphere_value %}selected{% endif %}>{{ sphere_value }}</option>
+            {% endfor %}
+          {% else %}
+            <option value="">No open spheres</option>
+          {% endif %}
+        </select>
+        <span style="color:#94a3b8;">(Only in User View)</span>
+      </div>
+      <div style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <label for="user-summary-mode-select" style="color:#e2e8f0;min-width:300px;">User Summary</label>
+        <select
+          id="user-summary-mode-select"
+          name="user_summary_mode"
+          style="padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;"
+        >
+          {% set summary_mode = room.user_summary_mode|default('standard') %}
+          <option value="standard" {% if summary_mode == 'standard' %}selected{% endif %}>Standard</option>
+          <option value="group_spheres" {% if summary_mode == 'group_spheres' %}selected{% endif %}>Group Spheres</option>
+          <option value="hidden" {% if summary_mode == 'hidden' %}selected{% endif %}>Hide Completely</option>
+        </select>
+        <span style="color:#94a3b8;">(Only in User View)</span>
+      </div>
+      <div style="margin-top:12px;display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+        <span style="color:#e2e8f0;min-width:300px;">Visible table columns (Admin View)</span>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;color:#e2e8f0;">
+            <input type="checkbox" name="show_column_progression" value="1" {% if room.show_column_progression %}checked{% endif %}>
+            Progression
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;color:#e2e8f0;">
+            <input type="checkbox" name="show_column_receiver" value="1" {% if room.show_column_receiver %}checked{% endif %}>
+            Receiver
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;color:#e2e8f0;">
+            <input type="checkbox" name="show_column_item" value="1" {% if room.show_column_item %}checked{% endif %}>
+            Item
+          </label>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <label for="room-visibility-select" style="color:#e2e8f0;min-width:300px;">Room visibility</label>
+          <select id="room-visibility-select" name="room_visibility" aria-describedby="room-visibility-description" style="padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;">
+            <option value="public" {% if not room.is_private and not room.is_link_only %}selected{% endif %}>Public</option>
+            <option value="link_only" {% if room.is_link_only and not room.is_private %}selected{% endif %}>Link only</option>
+            <option value="private" {% if room.is_private %}selected{% endif %}>Private</option>
+          </select>
+        </div>
+        <p id="room-visibility-description" style="margin:6px 0 0;color:#94a3b8;font-size:0.9rem;">Public: tracker or room link. Link only: direct room link required. Private: room admins only.</p>
+      </div>
+      <div style="margin-top:16px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;">
+        <span></span>
+        <button type="submit" id="room-settings-save" class="btn nav">Save</button>
+        {% if is_room_creator %}
+        <div style="display:flex;justify-content:flex-end;">
+          <button
+            type="button"
+            id="open-delete-room-dialog"
+            class="btn nav"
+            style="border-color:#dc2626;background:#7f1d1d;color:#fee2e2;"
+          >Delete</button>
+        </div>
+        {% else %}
+        <span></span>
+        {% endif %}
+      </div>
+    </form>
+    <div
+      id="unsaved-settings-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="unsaved-settings-title"
+      aria-hidden="true"
+      style="display:none;position:fixed;inset:0;z-index:1100;align-items:center;justify-content:center;background:rgba(2,6,23,0.78);padding:20px;"
+    >
+      <div style="width:min(520px, 100%);padding:18px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#e2e8f0;box-shadow:0 24px 80px rgba(0,0,0,0.45);">
+        <h3 id="unsaved-settings-title" style="margin:0 0 10px;font-size:1.2rem;">Unsaved changes</h3>
+        <p style="margin:0;color:#cbd5e1;line-height:1.5;">
+          There are unsaved room settings. Do you want to save them before leaving this page?
+        </p>
+        <p id="unsaved-settings-error" role="alert" style="display:none;margin:12px 0 0;color:#fca5a5;">
+          The settings could not be saved. Please try again.
+        </p>
+        <div style="margin:18px 0 0;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+          <button type="button" id="unsaved-settings-stay" class="btn nav">Keep editing</button>
+          <button
+            type="button"
+            id="unsaved-settings-discard"
+            class="btn nav"
+            style="border-color:#dc2626;background:#7f1d1d;color:#fee2e2;"
+          >Discard changes</button>
+          <button
+            type="button"
+            id="unsaved-settings-save"
+            class="btn nav"
+            style="border-color:#16a34a;background:#15803d;color:#f0fdf4;"
+          >Save and leave</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        const settingsForm = document.getElementById("room-settings-form");
+        const saveButton = document.getElementById("room-settings-save");
+        const unsavedDialog = document.getElementById("unsaved-settings-dialog");
+        const unsavedError = document.getElementById("unsaved-settings-error");
+        const stayButton = document.getElementById("unsaved-settings-stay");
+        const discardButton = document.getElementById("unsaved-settings-discard");
+        const saveAndLeaveButton = document.getElementById("unsaved-settings-save");
+        if (
+          !settingsForm ||
+          !saveButton ||
+          !unsavedDialog ||
+          !unsavedError ||
+          !stayButton ||
+          !discardButton ||
+          !saveAndLeaveButton
+        ) {
+          return;
+        }
+
+        let hasUnsavedSettings = false;
+        let pendingLeaveAction = null;
+        let pendingLeaveTrigger = null;
+        let saveInProgress = false;
+
+        function serializeSettings() {
+          const entries = [];
+          for (const [key, value] of new FormData(settingsForm).entries()) {
+            if (key === "csrf_token") {
+              continue;
+            }
+            entries.push([key, String(value)]);
+          }
+          entries.sort(function (left, right) {
+            return JSON.stringify(left).localeCompare(JSON.stringify(right));
+          });
+          return JSON.stringify(entries);
+        }
+
+        function handleBeforeUnload(event) {
+          if (!hasUnsavedSettings) {
+            return;
+          }
+          event.preventDefault();
+          event.returnValue = true;
+        }
+
+        function setDirtyState(isDirty) {
+          const nextDirtyState = Boolean(isDirty);
+          hasUnsavedSettings = nextDirtyState;
+          saveButton.classList.toggle("save-dirty", nextDirtyState);
+          if (nextDirtyState) {
+            window.addEventListener("beforeunload", handleBeforeUnload);
+          } else {
+            window.removeEventListener("beforeunload", handleBeforeUnload);
+          }
+        }
+
+        const savedSettingsState = serializeSettings();
+        const syncSaveButtonState = function () {
+          setDirtyState(serializeSettings() !== savedSettingsState);
+        };
+
+        function hideUnsavedDialog(restoreFocus) {
+          const trigger = pendingLeaveTrigger;
+          unsavedDialog.style.display = "none";
+          unsavedDialog.setAttribute("aria-hidden", "true");
+          unsavedError.style.display = "none";
+          pendingLeaveAction = null;
+          pendingLeaveTrigger = null;
+          if (restoreFocus && trigger && typeof trigger.focus === "function") {
+            trigger.focus();
+          }
+        }
+
+        function requestLeave(action, trigger) {
+          pendingLeaveAction = action;
+          pendingLeaveTrigger = trigger || null;
+          unsavedError.style.display = "none";
+          unsavedDialog.style.display = "flex";
+          unsavedDialog.setAttribute("aria-hidden", "false");
+          stayButton.focus();
+        }
+
+        function continuePendingLeave() {
+          const action = pendingLeaveAction;
+          hideUnsavedDialog(false);
+          if (typeof action === "function") {
+            action();
+          }
+        }
+
+        function setSaveInProgress(inProgress) {
+          saveInProgress = Boolean(inProgress);
+          stayButton.disabled = saveInProgress;
+          discardButton.disabled = saveInProgress;
+          saveAndLeaveButton.disabled = saveInProgress;
+          saveAndLeaveButton.textContent = saveInProgress ? "Saving..." : "Save and leave";
+        }
+
+        settingsForm.addEventListener("input", syncSaveButtonState);
+        settingsForm.addEventListener("change", syncSaveButtonState);
+        settingsForm.addEventListener("submit", function () {
+          setDirtyState(false);
+        });
+
+        stayButton.addEventListener("click", function () {
+          if (!saveInProgress) {
+            hideUnsavedDialog(true);
+          }
+        });
+
+        discardButton.addEventListener("click", function () {
+          if (saveInProgress) {
+            return;
+          }
+          setDirtyState(false);
+          continuePendingLeave();
+        });
+
+        saveAndLeaveButton.addEventListener("click", function () {
+          if (saveInProgress) {
+            return;
+          }
+          setSaveInProgress(true);
+          unsavedError.style.display = "none";
+          fetch(settingsForm.action, {
+            method: (settingsForm.method || "POST").toUpperCase(),
+            body: new FormData(settingsForm),
+            credentials: "same-origin",
+            cache: "no-store",
+          })
+            .then(function (response) {
+              const responseUrl = new URL(response.url, window.location.href);
+              if (!response.ok || responseUrl.pathname !== window.location.pathname) {
+                throw new Error("Settings save failed");
+              }
+              setDirtyState(false);
+              continuePendingLeave();
+            })
+            .catch(function () {
+              unsavedError.style.display = "block";
+              setSaveInProgress(false);
+            });
+        });
+
+        unsavedDialog.addEventListener("click", function (event) {
+          if (event.target === unsavedDialog && !saveInProgress) {
+            hideUnsavedDialog(true);
+          }
+        });
+
+        document.addEventListener("keydown", function (event) {
+          if (
+            event.key === "Escape" &&
+            unsavedDialog.style.display === "flex" &&
+            !saveInProgress
+          ) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            hideUnsavedDialog(true);
+          }
+        });
+
+        document.addEventListener("click", function (event) {
+          if (
+            !hasUnsavedSettings ||
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey ||
+            event.altKey
+          ) {
+            return;
+          }
+          const eventTarget = event.target instanceof Element ? event.target : null;
+          const link = eventTarget ? eventTarget.closest("a[href]") : null;
+          if (!link || link.target === "_blank" || link.hasAttribute("download")) {
+            return;
+          }
+          const href = String(link.getAttribute("href") || "").trim();
+          if (!href || href.startsWith("#") || href.toLowerCase().startsWith("javascript:")) {
+            return;
+          }
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          requestLeave(function () {
+            window.location.assign(link.href);
+          }, link);
+        }, true);
+
+        document.addEventListener("submit", function (event) {
+          const leavingForm = event.target;
+          if (!hasUnsavedSettings || leavingForm === settingsForm) {
+            return;
+          }
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const submitter = event.submitter || null;
+          requestLeave(function () {
+            if (submitter && typeof leavingForm.requestSubmit === "function") {
+              leavingForm.requestSubmit(submitter);
+              return;
+            }
+            HTMLFormElement.prototype.submit.call(leavingForm);
+          }, submitter || leavingForm);
+        }, true);
+      })();
+    </script>
+    {% if is_room_creator %}
+    <div
+      id="delete-room-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-room-title"
+      style="display:none;position:fixed;inset:0;z-index:1000;align-items:center;justify-content:center;background:rgba(2,6,23,0.78);padding:20px;"
+    >
+      <div style="width:min(440px, 100%);padding:18px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#e2e8f0;box-shadow:0 24px 80px rgba(0,0,0,0.45);">
+        <h3 id="delete-room-title" style="margin:0 0 10px;font-size:1.2rem;">Delete room?</h3>
+        <p style="margin:0;color:#cbd5e1;line-height:1.5;">
+          Warning: this room will be deleted. The backend will clean up the room data, followers, options, claims, table, and view. This cannot be undone.
+        </p>
+        <form method="post" action="{{ url_for('manage_room_delete', room_seed=room.seed) }}" style="margin:18px 0 0;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="button" id="cancel-delete-room-dialog" class="btn nav">Cancel</button>
+          <button
+            type="submit"
+            class="btn nav"
+            style="border-color:#dc2626;background:#7f1d1d;color:#fee2e2;"
+          >Delete</button>
+        </form>
+      </div>
+    </div>
+    <script>
+      (function () {
+        const openButton = document.getElementById("open-delete-room-dialog");
+        const dialog = document.getElementById("delete-room-dialog");
+        const cancelButton = document.getElementById("cancel-delete-room-dialog");
+        if (!openButton || !dialog || !cancelButton) {
+          return;
+        }
+        const openDialog = function () {
+          dialog.style.display = "flex";
+          cancelButton.focus();
+        };
+        const closeDialog = function () {
+          dialog.style.display = "none";
+          openButton.focus();
+        };
+        openButton.addEventListener("click", openDialog);
+        cancelButton.addEventListener("click", closeDialog);
+        dialog.addEventListener("click", function (event) {
+          if (event.target === dialog) {
+            closeDialog();
+          }
+        });
+        document.addEventListener("keydown", function (event) {
+          if (event.key === "Escape" && dialog.style.display === "flex") {
+            closeDialog();
+          }
+        });
+      })();
+    </script>
+    {% endif %}
+    {% elif manage_section == "admins" %}
+    <div
+      style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;"
+    >
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h3 style="margin:0;color:#e2e8f0;font-size:1.1rem;">Room Admins</h3>
+      </div>
+      <div style="margin-top:10px;border:1px solid #334155;border-radius:10px;overflow:hidden;">
+        {% for member in room_admin_followers %}
+        <div style="display:grid;grid-template-columns:minmax(160px, 1fr) 110px auto;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid #1e293b;">
+          <div style="color:#e2e8f0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;">{{ member.display_name }}</div>
+          <div style="color:#94a3b8;">
+            {% if member.is_creator %}Creator{% elif member.is_admin %}Admin{% else %}Follower{% endif %}
+          </div>
+          <div style="display:flex;justify-content:flex-end;">
+            {% if member.is_creator %}
+              <span style="color:#64748b;font-size:0.85rem;">Locked</span>
+            {% elif member.is_admin %}
+              <form method="post" action="{{ url_for('manage_room_admin_role', room_seed=room.seed) }}" style="margin:0;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="target_discord_id" value="{{ member.discord_id }}">
+                <input type="hidden" name="make_admin" value="0">
+                <button type="submit" class="btn nav">Remove admin</button>
+              </form>
+            {% else %}
+              <form method="post" action="{{ url_for('manage_room_admin_role', room_seed=room.seed) }}" style="margin:0;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="target_discord_id" value="{{ member.discord_id }}">
+                <input type="hidden" name="make_admin" value="1">
+                <button type="submit" class="btn nav">Make admin</button>
+              </form>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% elif manage_section == "claims" %}
+    <div style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
+        <h3 style="margin:0;">Delete User Claims</h3>
+        <form
+          id="sync-cheesy-claims-form"
+          method="post"
+          action="{{ url_for('manage_room_claims_sync_cheesy', room_seed=room.seed) }}"
+          data-status-url="{{ url_for('manage_room_claims_cheesy_sync_status', room_seed=room.seed) }}"
+          style="margin:0;"
+        >
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button
+            id="sync-cheesy-claims-button"
+            type="submit"
+            class="btn nav"
+            style="border-color:#facc15;background:#ca8a04;color:#111827;"
+          ><span class="sync-cheesy-label">Sync Cheesy Claims</span><span class="refresh-spinner" aria-hidden="true"></span></button>
+        </form>
+      </div>
+      <script src="{{ url_for('static', filename='cheesy_claim_sync.js') }}"></script>
+      <script>
+        window.initializeCheesyClaimSync(document.getElementById("sync-cheesy-claims-form"));
+      </script>
+      {% if own_claims_for_room %}
+      <p style="margin:0 0 8px;color:#93c5fd;font-weight:700;">Your claims</p>
+      {% endif %}
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:0.95rem;">
+          <thead>
+            <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
+              <th style="text-align:left;padding:8px;">Username</th>
+              <th style="text-align:left;padding:8px;">Room Slots</th>
+              <th style="text-align:center;padding:8px;width:72px;">&nbsp;</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for room_claim in own_claims_for_room %}
+              <tr style="border-bottom:1px solid #1f2937;">
+                <td style="padding:8px;color:#93c5fd;font-weight:700;">{{ room_claim.claim_username or '-' }}</td>
+                <td style="padding:8px;color:#e2e8f0;">
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    {% for slot in room_claim.slots %}
+                      <form method="post" action="{{ url_for('manage_room_claims_admin_delete_slot_claim', room_seed=room.seed) }}" style="margin:0;display:inline-flex;align-items:center;gap:6px;padding:2px 6px;border:1px solid #334155;background:#0f172a;border-radius:999px;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="claim_discord_id" value="{{ room_claim.claim_discord_id }}">
+                        <input type="hidden" name="slotname" value="{{ slot }}">
+                        <span style="color:#e2e8f0;">{{ slot }}</span>
+                        <button
+                          type="submit"
+                          aria-label="Admin delete slot claim"
+                          style="width:24px;height:24px;border:1px solid #7f1d1d;background:#b91c1c;color:#ffffff;border-radius:6px;font-size:0.85rem;font-weight:800;cursor:pointer;line-height:1;"
+                        >X</button>
+                      </form>
+                    {% endfor %}
+                  </div>
+                </td>
+                <td style="padding:8px;text-align:center;">
+                  <form method="post" action="{{ url_for('manage_room_claims_admin_delete_room_slot_claims', room_seed=room.seed) }}" style="margin:0;display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="claim_discord_id" value="{{ room_claim.claim_discord_id }}">
+                    <button
+                      type="submit"
+                      aria-label="Admin delete all room claims"
+                      style="width:38px;height:38px;border:1px solid #7f1d1d;background:#b91c1c;color:#ffffff;border-radius:8px;font-size:1.2rem;font-weight:800;cursor:pointer;"
+                    >X</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+            {% for room_claim in admin_claims_for_room %}
+              <tr style="border-bottom:1px solid #1f2937;">
+                <td style="padding:8px;color:#e2e8f0;">{{ room_claim.claim_username or '-' }}</td>
+                <td style="padding:8px;color:#e2e8f0;">
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    {% for slot in room_claim.slots %}
+                      <form method="post" action="{{ url_for('manage_room_claims_admin_delete_slot_claim', room_seed=room.seed) }}" style="margin:0;display:inline-flex;align-items:center;gap:6px;padding:2px 6px;border:1px solid #334155;background:#0f172a;border-radius:999px;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="claim_discord_id" value="{{ room_claim.claim_discord_id }}">
+                        <input type="hidden" name="slotname" value="{{ slot }}">
+                        <span style="color:#e2e8f0;">{{ slot }}</span>
+                        <button
+                          type="submit"
+                          aria-label="Admin delete slot claim"
+                          style="width:24px;height:24px;border:1px solid #7f1d1d;background:#b91c1c;color:#ffffff;border-radius:6px;font-size:0.85rem;font-weight:800;cursor:pointer;line-height:1;"
+                        >X</button>
+                      </form>
+                    {% endfor %}
+                  </div>
+                </td>
+                <td style="padding:8px;text-align:center;">
+                  <form method="post" action="{{ url_for('manage_room_claims_admin_delete_room_slot_claims', room_seed=room.seed) }}" style="margin:0;display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="claim_discord_id" value="{{ room_claim.claim_discord_id }}">
+                    <button
+                      type="submit"
+                      aria-label="Admin delete all room claims"
+                      style="width:38px;height:38px;border:1px solid #7f1d1d;background:#b91c1c;color:#ffffff;border-radius:8px;font-size:1.2rem;font-weight:800;cursor:pointer;"
+                    >X</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+            {% if not own_claims_for_room and not admin_claims_for_room %}
+              <tr>
+                <td colspan="3" style="padding:10px;color:#94a3b8;">No claimed slots found for this room.</td>
+              </tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% elif manage_section == "roundup" %}
+    <div style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
+      <h3 style="margin:0 0 8px;color:#e2e8f0;">Roundup for {{ selected_room_name }}</h3>
+      <form method="post" action="{{ url_for('manage_room_roundup', room_seed=room.seed) }}" style="margin:0;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p style="margin:6px 0 0;">The current sphere in the selected room is {{ current_sphere_text }}.</p>
+        <p style="margin:18px 0 10px;">Choose the minimum and maximum sphere for the roundup.</p>
+        <div style="display:flex;flex-wrap:nowrap;align-items:center;gap:16px;margin-bottom:20px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label for="sphere_min" style="margin:0;">Minimum</label>
+            <select id="sphere_min" name="sphere_min" style="width:8rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+              {% for value in range(sphere_min_limit_low, sphere_min_limit_high + 1) %}
+              <option value="{{ value }}" {% if value == sphere_min_value %}selected{% endif %}>{{ value }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label for="sphere_max" style="margin:0;">Maximum</label>
+            <select id="sphere_max" name="sphere_max" style="width:8rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+              {% for value in range(sphere_max_limit_low, sphere_max_limit_high + 1) %}
+              <option value="{{ value }}" {% if value == sphere_max_value %}selected{% endif %}>{{ value }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:10px;">
+          <label for="ping_format" style="display:block;margin-bottom:6px;">Select ping format</label>
+          <select id="ping_format" name="ping_format" style="max-width:20rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+            <option value="none" {% if ping_format == "none" %}selected{% endif %}>No Pings</option>
+            <option value="grouped" {% if ping_format == "grouped" %}selected{% endif %}>Group pings</option>
+            <option value="per_slot" {% if ping_format == "per_slot" %}selected{% endif %}>Ping for every Slot individually</option>
+            <option value="per_slot_grouped" {% if ping_format == "per_slot_grouped" %}selected{% endif %}>Ping for every Slot grouped</option>
+          </select>
+        </div>
+        <div style="margin-top:10px;" {% if ping_format not in ["per_slot", "per_slot_grouped"] %}hidden{% endif %}>
+          <label for="show_slot_check_counts" style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="show_slot_check_counts" name="show_slot_check_counts" value="1" {% if show_slot_check_counts %}checked{% endif %}>
+            Show amount of Checks in Slots
+          </label>
+        </div>
+        <div style="margin-top:20px;">
+          <div style="text-align:center;margin-bottom:10px;">
+            <button type="button" id="copy_roundup_output" class="btn nav">Copy to Clipboard</button>
+          </div>
+          <div
+            id="roundup_output"
+            style="min-height:10rem;padding:12px;border:1px solid #334155;border-radius:8px;background:rgba(10,15,24,0.55);white-space:pre-wrap;"
+          >{{ roundup_output_text }}</div>
+        </div>
+      </form>
+    </div>
+    <script>
+      (function () {
+        const copyButton = document.getElementById("copy_roundup_output");
+        const outputField = document.getElementById("roundup_output");
+        const roundupForm = document.querySelector("form[action='{{ url_for('manage_room_roundup', room_seed=room.seed) }}']");
+        const sphereMinSelect = document.getElementById("sphere_min");
+        const sphereMaxSelect = document.getElementById("sphere_max");
+        const pingFormatSelect = document.getElementById("ping_format");
+        const showSlotCheckCounts = document.getElementById("show_slot_check_counts");
+        if (!copyButton || !outputField) {
+          return;
+        }
+        copyButton.addEventListener("click", async function () {
+          const outputText = outputField.textContent || "";
+          try {
+            await navigator.clipboard.writeText(outputText);
+          } catch (err) {
+            const helper = document.createElement("textarea");
+            helper.value = outputText;
+            helper.setAttribute("readonly", "");
+            helper.style.position = "absolute";
+            helper.style.left = "-9999px";
+            document.body.appendChild(helper);
+            helper.select();
+            document.execCommand("copy");
+            document.body.removeChild(helper);
+          }
+        });
+
+        const autoSubmitFields = [sphereMinSelect, sphereMaxSelect, pingFormatSelect, showSlotCheckCounts];
+        autoSubmitFields.forEach(function (field) {
+          if (!field || !roundupForm) {
+            return;
+          }
+          field.addEventListener("change", function () {
+            roundupForm.submit();
+          });
+        });
+      })();
+    </script>
+    {% elif manage_section == "release" %}
+    <form id="release-settings-form" method="post" action="{{ url_for('manage_room_release', room_seed=room.seed) }}" style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p style="margin:0 0 14px;">With this function, individual spheres or all checks marked as filler can be released.</p>
+      {% if release_message %}
+      <p style="margin:0 0 12px;color:#93c5fd;">{{ release_message }}</p>
+      {% endif %}
+
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+        <label for="release-room-port" style="color:#e2e8f0;min-width:170px;">Room Port</label>
+        <input
+          type="number"
+          id="release-room-port"
+          name="room_port"
+          value="{{ room_port_value or '' }}"
+          min="1"
+          step="1"
+          {% if release_controls_locked %}readonly{% endif %}
+          style="flex:1;min-width:220px;padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;{% if release_controls_locked %}background:#1e293b;color:#94a3b8;cursor:not-allowed;{% endif %}"
+        >
+      </div>
+      {% if release_field_errors and release_field_errors.get("room_port") %}
+      <p style="margin:-4px 0 10px 182px;color:#fca5a5;">{{ release_field_errors.get("room_port") }}</p>
+      {% endif %}
+
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+        <label for="release-room-password" style="color:#e2e8f0;min-width:170px;">Room Password</label>
+        <input
+          type="text"
+          id="release-room-password"
+          name="room_password"
+          value="{{ room_password_value or '' }}"
+          maxlength="64"
+          {% if release_controls_locked %}readonly{% endif %}
+          style="flex:1;min-width:220px;padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;{% if release_controls_locked %}background:#1e293b;color:#94a3b8;cursor:not-allowed;{% endif %}"
+        >
+      </div>
+
+      <div style="margin-top:12px;display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+        <span style="color:#e2e8f0;min-width:170px;">Release permissions</span>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:8px;color:#e2e8f0;">
+            <input
+              type="checkbox"
+              id="release-only-creator"
+              name="only_creator_can_release"
+              value="1"
+              {% if only_creator_can_release %}checked{% endif %}
+              {% if not is_room_creator %}disabled{% endif %}
+            >
+            Only the room creator can release checks
+          </label>
+        </div>
+      </div>
+
+      <div style="margin-top:16px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+        <button
+          type="submit"
+          id="release-settings-save"
+          name="release_action"
+          value="save_settings"
+          class="btn nav"
+          {% if release_controls_locked %}disabled aria-disabled="true" style="border-color:#475569;background:#334155;color:#94a3b8;cursor:not-allowed;opacity:0.7;"{% endif %}
+        >Save Settings</button>
+      </div>
+
+      <div style="margin-top:16px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+        <button
+          type="submit"
+          name="release_action"
+          value="release_all_user_fillers"
+          class="btn nav"
+          {% if release_controls_locked %}disabled aria-disabled="true" style="border-color:#475569;background:#334155;color:#94a3b8;cursor:not-allowed;opacity:0.7;"{% endif %}
+        >
+          Release all Items marked as filler by Users
+        </button>
+        <button
+          type="submit"
+          name="release_action"
+          value="release_active_sphere"
+          class="btn nav"
+          {% if release_controls_locked %}disabled aria-disabled="true" style="border-color:#475569;background:#334155;color:#94a3b8;cursor:not-allowed;opacity:0.7;"{% endif %}
+        >
+          Release active Sphere (Sphere {{ release_active_sphere_text }})
+        </button>
+      </div>
+    </form>
+    <script>
+      (function () {
+        const releaseForm = document.getElementById("release-settings-form");
+        const saveButton = document.getElementById("release-settings-save");
+        if (!releaseForm || !saveButton || saveButton.disabled) {
+          return;
+        }
+
+        function serializeReleaseSettings() {
+          const entries = [];
+          for (const [key, value] of new FormData(releaseForm).entries()) {
+            if (key === "csrf_token" || key === "release_action") {
+              continue;
+            }
+            entries.push([key, String(value)]);
+          }
+          entries.sort(function (left, right) {
+            return JSON.stringify(left).localeCompare(JSON.stringify(right));
+          });
+          return JSON.stringify(entries);
+        }
+
+        const savedReleaseSettingsState = serializeReleaseSettings();
+        const syncReleaseSaveButtonState = function () {
+          saveButton.classList.toggle(
+            "save-dirty",
+            serializeReleaseSettings() !== savedReleaseSettingsState
+          );
+        };
+
+        releaseForm.addEventListener("input", syncReleaseSaveButtonState);
+        releaseForm.addEventListener("change", syncReleaseSaveButtonState);
+        releaseForm.addEventListener("submit", function () {
+          saveButton.classList.remove("save-dirty");
+        });
+      })();
+    </script>
+    {% endif %}
+  </section>
+{% endblock %}
