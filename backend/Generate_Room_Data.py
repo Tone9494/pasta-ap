@@ -88,12 +88,14 @@ class _RoomGenerationData:
         *,
         all_players_id: dict[int, dict[str, str]],
         itemlink_groups_by_slot: dict[int, dict[str, str]],
+        itemlink_members_by_slot: dict[int, list[int]],
         all_items_dict: dict[str, dict[int, str]],
         all_locations_dict: dict[str, dict[int, str]],
         game_checksum_by_game: dict[str, str],
     ) -> None:
         self.all_players_id = all_players_id
         self.itemlink_groups_by_slot = itemlink_groups_by_slot
+        self.itemlink_members_by_slot = itemlink_members_by_slot
         self.all_items_dict = all_items_dict
         self.all_locations_dict = all_locations_dict
         self.game_checksum_by_game = game_checksum_by_game
@@ -749,27 +751,29 @@ def _build_room_rows_for_room(
 
     all_players_id: dict[int, dict[str, str]] = {}
     itemlink_groups_by_slot: dict[int, dict[str, str]] = {}
+    itemlink_members_by_slot: dict[int, list[int]] = {}
     slot_to_game: dict[int, str] = {}
 
     for raw_slot_id, slot_value in slot_info_raw.items():
         try:
             slot_id = int(raw_slot_id)
-        except (TypeError, ValueError):
-            logger.warning("Skipping slot with invalid id '%s' in room_%s.json.", raw_slot_id, room_id)
-            continue
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid slot id '{raw_slot_id}' in room_{room_id}.json.") from exc
+        if slot_id < 1 or isinstance(raw_slot_id, bool):
+            raise RuntimeError(f"Invalid slot id '{raw_slot_id}' in room_{room_id}.json.")
         if not isinstance(slot_value, list) or len(slot_value) < 4:
-            logger.warning("Skipping slot id=%s due to invalid slot_info format in room_%s.json.", slot_id, room_id)
-            continue
+            raise RuntimeError(f"Invalid slot_info for slot {slot_id} in room_{room_id}.json.")
 
         slot_name = str(slot_value[0] or "").strip()
         slot_game = str(slot_value[1] or "").strip()
         try:
             slot_type = int(slot_value[2])
-        except (TypeError, ValueError):
-            logger.warning("Skipping slot id=%s due to invalid slot type in room_%s.json.", slot_id, room_id)
-            continue
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid slot type for slot {slot_id} in room_{room_id}.json.") from exc
 
         if not slot_name or not slot_game:
+            if slot_type == 2:
+                raise RuntimeError(f"Missing ItemLink name/game for slot {slot_id} in room_{room_id}.json.")
             logger.warning("Skipping slot id=%s due to empty slot name/game in room_%s.json.", slot_id, room_id)
             continue
 
@@ -778,6 +782,10 @@ def _build_room_rows_for_room(
             all_players_id[slot_id] = {"name": slot_name, "game": slot_game}
         elif slot_type == 2:
             itemlink_groups_by_slot[slot_id] = {"name": slot_name, "game": slot_game}
+            raw_members = slot_value[3]
+            if not isinstance(raw_members, list) or any(type(member) is not int or member < 1 for member in raw_members):
+                raise RuntimeError(f"Invalid group_members for ItemLink slot {slot_id} in room_{room_id}.json.")
+            itemlink_members_by_slot[slot_id] = sorted(set(raw_members))
         else:
             logger.warning(
                 "Unknown slot type %s for slot id=%s (%s). Slot is ignored for room player generation.",
@@ -785,6 +793,16 @@ def _build_room_rows_for_room(
                 slot_id,
                 slot_name,
             )
+
+    for group_slot_id, member_slots in itemlink_members_by_slot.items():
+        group_game = itemlink_groups_by_slot[group_slot_id]["game"]
+        for member_slot_id in member_slots:
+            member = all_players_id.get(member_slot_id)
+            if member is None or member["game"] != group_game:
+                raise RuntimeError(
+                    f"Invalid member slot {member_slot_id} for ItemLink slot {group_slot_id} "
+                    f"in room_{room_id}.json: expected a player of game '{group_game}'."
+                )
 
     all_items_dict: dict[str, dict[int, str]] = {}
     all_locations_dict: dict[str, dict[int, str]] = {}
@@ -908,6 +926,7 @@ def _build_room_rows_for_room(
     room_generation_data = _RoomGenerationData(
         all_players_id=all_players_id,
         itemlink_groups_by_slot=itemlink_groups_by_slot,
+        itemlink_members_by_slot=itemlink_members_by_slot,
         all_items_dict=all_items_dict,
         all_locations_dict=all_locations_dict,
         game_checksum_by_game=game_checksum_by_game,
@@ -1148,6 +1167,17 @@ def _refresh_room_reference_data(
                 datapackage_id=datapackage_id,
                 is_claimable=False,
                 slot_alias=group_name,
+            )
+
+        memberships = [
+            (int(room_id), group_slot_id, member_slot_id)
+            for group_slot_id, member_slots in room_generation_data.itemlink_members_by_slot.items()
+            for member_slot_id in member_slots
+        ]
+        if memberships:
+            cur.executemany(
+                "INSERT INTO room_itemlink_members (room_id, group_slot_id, member_slot_id) VALUES (%s, %s, %s)",
+                memberships,
             )
 
     connection.commit()

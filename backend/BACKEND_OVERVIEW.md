@@ -92,6 +92,13 @@ this directory and its `done/` and `failed/` subdirectories.
    automatic refresh two minutes after generation.
 
 Slot type 1 is claimable; type 2 is an ItemLink group stored as non-claimable.
+The generator reads each group's `group_members` list and stores unique numeric
+member slots in `room_itemlink_members`. Each member must reference a claimable
+player of the same game; malformed slot metadata, invalid member lists and
+invalid member references fail generation. Empty groups are allowed.
+Players and memberships commit together in the reference-data transaction.
+Deleting players cascades to their memberships, including during a generation
+retry or room cleanup.
 Other types are logged and omitted from player creation. Numeric slot IDs identify
 slots; display names need not be unique. Spheres start at 1, and each location
 needs a sphere mapping.
@@ -122,6 +129,7 @@ jitter. The room remains `generating` during retries.
 | `tracked_rooms` | Active room identity, tracker link and lifecycle status. |
 | `room_options` | Queue flags, collected count, revision, schedules, release settings and Cheesy tracker ID. |
 | `room_players` | Numeric slots, claims, datapackage references, collected counters and activity timestamps. |
+| `room_itemlink_members` | Numeric ItemLink group/member slot pairs scoped to a room. |
 | `fact_datapackages` / `fact_datapackage_entries` | Shared game/checksum packages and numeric item/location mappings. |
 | `room_items_<id>` | Sphere, progression, player/item/location references, `check_status`, `checked_at`, `hinted` and `request_release`. |
 | `room_items_view_<id>` | Resolved frontend detail rows, names, aliases and numeric location codes. |

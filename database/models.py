@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import BIGINT, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Table, Text, text
+from sqlalchemy import BIGINT, Boolean, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Table, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -164,6 +164,9 @@ class TrackerFactDatapackageEntry(Base):
 
 class TrackerRoomPlayer(Base):
     __tablename__ = "room_players"
+    __table_args__ = (
+        UniqueConstraint("room_id", "player_slot_id", name="uq_room_players_room_slot_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     room_id: Mapped[int] = mapped_column(
@@ -190,6 +193,26 @@ class TrackerRoomPlayer(Base):
         nullable=True,
         index=True,
     )
+
+
+class TrackerRoomItemlinkMember(Base):
+    __tablename__ = "room_itemlink_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["room_id", "group_slot_id"], ["room_players.room_id", "room_players.player_slot_id"],
+            name="fk_room_itemlink_members_group", ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["room_id", "member_slot_id"], ["room_players.room_id", "room_players.player_slot_id"],
+            name="fk_room_itemlink_members_member", ondelete="CASCADE",
+        ),
+        CheckConstraint("group_slot_id <> member_slot_id", name="ck_room_itemlink_members_distinct_slots"),
+        Index("idx_room_itemlink_members_member", "room_id", "member_slot_id", "group_slot_id"),
+    )
+
+    room_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_slot_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    member_slot_id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
 
 class PerformanceJob(Base):

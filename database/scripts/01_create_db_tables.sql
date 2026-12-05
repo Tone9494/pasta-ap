@@ -101,6 +101,12 @@ CREATE TABLE IF NOT EXISTS public.room_players (
     tracker_collected_locations INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS public.room_itemlink_members (
+    room_id INTEGER NOT NULL,
+    group_slot_id INTEGER NOT NULL,
+    member_slot_id INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS public.performance_jobs (
     id BIGSERIAL NOT NULL,
     room_id BIGINT,

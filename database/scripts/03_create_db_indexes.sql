@@ -43,6 +43,9 @@ ON public.room_players (room_id, last_tracker_activity_at DESC);
 CREATE INDEX IF NOT EXISTS idx_room_players_claimed_by_discord_id
 ON public.room_players (claimed_by_discord_id);
 
+CREATE INDEX IF NOT EXISTS idx_room_itemlink_members_member
+ON public.room_itemlink_members (room_id, member_slot_id, group_slot_id);
+
 CREATE INDEX IF NOT EXISTS idx_room_options_last_update
 ON public.room_options (last_update DESC);
 

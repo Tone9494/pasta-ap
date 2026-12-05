@@ -4,7 +4,7 @@ GRANT USAGE ON SCHEMA public TO tracker_user;
 GRANT CREATE ON SCHEMA public TO tracker_user;
 
 GRANT SELECT, INSERT, UPDATE, DELETE, REFERENCES
-ON TABLE public.discord_users, public.tracked_rooms, public.tracked_rooms_done, public.website_options, public.room_followers, public.room_options, public.fact_datapackages, public.fact_datapackage_entries, public.room_players, public.performance_jobs, public.performance_requests
+ON TABLE public.discord_users, public.tracked_rooms, public.tracked_rooms_done, public.website_options, public.room_followers, public.room_options, public.fact_datapackages, public.fact_datapackage_entries, public.room_players, public.room_itemlink_members, public.performance_jobs, public.performance_requests
 TO tracker_user;
 
 GRANT SELECT

@@ -32,6 +32,13 @@ does not reconcile existing table definitions. Schema changes for an existing
 installation require the applicable reviewed migration and matching application
 code. Deployment work belongs in temporary checklists.
 
+## Migrations
+
+Manual upgrades for existing databases are stored in `migrations/`. Files use
+the naming format `YYMMDD_description.sql`; the date prefix records the script's
+creation date. Review each migration's prerequisites and use the administrator
+connection and application role for the target installation.
+
 ## Shared objects
 
 | Object | Purpose |
@@ -44,6 +51,7 @@ code. Deployment work belongs in temporary checklists.
 | `room_followers` | Per-room follow and admin membership. |
 | `room_options` | View revision, presentation/visibility, synchronization requests, scheduling, release settings and Cheesy tracker identity. |
 | `room_players` | Numeric slots, aliases, games, datapackages, claim ownership and tracker counters/activity. |
+| `room_itemlink_members` | ItemLink group-to-player membership using numeric slot IDs within the same room. |
 | `fact_datapackages` | Shared `(game, checksum)` package identity. |
 | `fact_datapackage_entries` | Numeric item/location codes and mapping texts per package. |
 | `room_items_<id>` / `room_items_view_<id>` | Generated check data and resolved frontend detail rows. |
@@ -54,6 +62,20 @@ Numeric `player_slot_id` is the stable slot identity within a room; slot names
 need not be unique. ItemLink slots are visible but not claimable. Backend room
 tables, generation and writes are specified in
 [Backend](../backend/BACKEND_OVERVIEW.md).
+
+## ItemLink membership
+
+`room_itemlink_members` stores one row per `(room_id, group_slot_id,
+member_slot_id)`. Both slot references have composite foreign keys to
+`room_players (room_id, player_slot_id)` with `ON DELETE CASCADE`, preventing
+references across rooms. A check constraint prevents self-membership. The primary
+key supports group lookup; `(room_id, member_slot_id, group_slot_id)` indexes the
+reverse lookup. Membership is independent of Discord claims and display names.
+The generator validates that each member is a claimable player of the group's
+game and deduplicates repeated member IDs.
+
+Players and memberships are saved in the same reference-data transaction.
+
 
 ## Tracker hosts
 
