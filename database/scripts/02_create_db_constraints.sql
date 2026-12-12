@@ -213,26 +213,34 @@ BEGIN
             ADD CONSTRAINT uq_room_players_room_slot_id UNIQUE (room_id, player_slot_id);
     END IF;
 
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.room_players'::regclass AND conname = 'uq_room_players_room_id_id'
+    ) THEN
+        ALTER TABLE public.room_players
+            ADD CONSTRAINT uq_room_players_room_id_id UNIQUE (room_id, id);
+    END IF;
+
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_itemlink_members'::regclass AND contype = 'p') THEN
         ALTER TABLE public.room_itemlink_members
-            ADD CONSTRAINT pk_room_itemlink_members PRIMARY KEY (room_id, group_slot_id, member_slot_id);
+            ADD CONSTRAINT pk_room_itemlink_members PRIMARY KEY (room_id, group_player_id, member_player_id);
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_itemlink_members'::regclass AND conname = 'fk_room_itemlink_members_group') THEN
         ALTER TABLE public.room_itemlink_members
-            ADD CONSTRAINT fk_room_itemlink_members_group FOREIGN KEY (room_id, group_slot_id)
-            REFERENCES public.room_players (room_id, player_slot_id) ON DELETE CASCADE;
+            ADD CONSTRAINT fk_room_itemlink_members_group FOREIGN KEY (room_id, group_player_id)
+            REFERENCES public.room_players (room_id, id) ON DELETE CASCADE;
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_itemlink_members'::regclass AND conname = 'fk_room_itemlink_members_member') THEN
         ALTER TABLE public.room_itemlink_members
-            ADD CONSTRAINT fk_room_itemlink_members_member FOREIGN KEY (room_id, member_slot_id)
-            REFERENCES public.room_players (room_id, player_slot_id) ON DELETE CASCADE;
+            ADD CONSTRAINT fk_room_itemlink_members_member FOREIGN KEY (room_id, member_player_id)
+            REFERENCES public.room_players (room_id, id) ON DELETE CASCADE;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_itemlink_members'::regclass AND conname = 'ck_room_itemlink_members_distinct_slots') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_itemlink_members'::regclass AND conname = 'ck_room_itemlink_members_distinct_players') THEN
         ALTER TABLE public.room_itemlink_members
-            ADD CONSTRAINT ck_room_itemlink_members_distinct_slots CHECK (group_slot_id <> member_slot_id);
+            ADD CONSTRAINT ck_room_itemlink_members_distinct_players CHECK (group_player_id <> member_player_id);
     END IF;
 
     IF NOT EXISTS (

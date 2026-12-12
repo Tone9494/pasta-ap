@@ -148,7 +148,3 @@ Root `version.txt` contains independent `backend = MAJOR.MINOR.PATCH`,
 - MAJOR: incompatible changes.
 - MINOR: compatible new features.
 - PATCH: fixes, small corrections and internal improvements.
-
-Increment each affected component for implementation changes in that area.
-Documentation and private release tooling do not change application versions.
-Update versions before the approved Git commit.

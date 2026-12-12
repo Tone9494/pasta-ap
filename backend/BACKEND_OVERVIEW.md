@@ -92,10 +92,11 @@ this directory and its `done/` and `failed/` subdirectories.
    automatic refresh two minutes after generation.
 
 Slot type 1 is claimable; type 2 is an ItemLink group stored as non-claimable.
-The generator reads each group's `group_members` list and stores unique numeric
-member slots in `room_itemlink_members`. Each member must reference a claimable
-player of the same game; malformed slot metadata, invalid member lists and
-invalid member references fail generation. Empty groups are allowed.
+The generator reads each group's `group_members` list, resolves its slot IDs to
+the newly inserted global `room_players.id` values and stores unique pairs in
+`room_itemlink_members.group_player_id` and `member_player_id`. Each member must
+reference a claimable player of the same game; malformed slot metadata, invalid
+member lists and invalid member references fail generation. Empty groups are allowed.
 Players and memberships commit together in the reference-data transaction.
 Deleting players cascades to their memberships, including during a generation
 retry or room cleanup.
@@ -129,10 +130,10 @@ jitter. The room remains `generating` during retries.
 | `tracked_rooms` | Active room identity, tracker link and lifecycle status. |
 | `room_options` | Queue flags, collected count, revision, schedules, release settings and Cheesy tracker ID. |
 | `room_players` | Numeric slots, claims, datapackage references, collected counters and activity timestamps. |
-| `room_itemlink_members` | Numeric ItemLink group/member slot pairs scoped to a room. |
+| `room_itemlink_members` | Global ItemLink group/member player ID pairs scoped to a room. |
 | `fact_datapackages` / `fact_datapackage_entries` | Shared game/checksum packages and numeric item/location mappings. |
 | `room_items_<id>` | Sphere, progression, player/item/location references, `check_status`, `checked_at`, `hinted` and `request_release`. |
-| `room_items_view_<id>` | Resolved frontend detail rows, names, aliases and numeric location codes. |
+| `room_items_view_<id>` | Resolved detail rows, names, aliases, numeric location codes, `checked_at` and dynamic `in_logic`. |
 | `room_latest_player_activity` | Latest player activity timestamp per room. |
 | `tracked_rooms_done` | Independent archive with completion/deletion status, `done_at` and `total_checks`. |
 
@@ -140,6 +141,16 @@ jitter. The room remains `generating` during retries.
 texts as `Unknown Item (ID:<code>)` and `Unknown Location (ID:<code>)`.
 The generator creates a partial refresh index on `(location_entry_id,
 finder_player_id) WHERE check_status IS DISTINCT FROM 'Checked'`.
+
+The generator also creates a partial index on `(receiver_player_id, sphere)`
+where `(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'`.
+The resolved view aggregates missing progression directly from the room table
+and includes ItemLink groups when calculating each finder's inclusive sphere
+limit. A check is `in_logic` when its sphere is at or below that limit; all checks
+are in logic when the finder has received every relevant progression item.
+Only `Checked` confirms receipt. All stored spheres use this rule. The Boolean
+is calculated on reads for every row, including collected checks, and follows
+the existing view columns. `checked_at` exposes the stored confirmation time.
 
 `Open` is open; `Filler` and `Bugged` are marked; `Release` and `Checked` appear as
 collected. Tracker confirmation sets `Checked` and initializes a missing
@@ -287,9 +298,13 @@ Claimed entries match `games[].position` to slot IDs and require a valid
 claimable slots receive claims.
 
 Unknown users are inserted with the supplied username; existing profiles are
-preserved. Claims, missing non-admin follows, a revision for changed claims and
-successful flag completion commit together. Invalid or unclaimed entries leave
-existing claims untouched. Room status is preserved.
+preserved. Claims synchronize for all room visibility modes. Missing non-admin
+follows are created only for public rooms, using the visibility locked during
+the write transaction. Existing follows and admin roles are preserved. Link-only
+rooms allow manual following through a direct room link; private room access
+remains restricted to room admins. Claims, eligible follows, a revision for
+changed claims and successful flag completion commit together. Invalid or
+unclaimed entries leave existing claims untouched. Room status is preserved.
 
 Writes lock affected players in ID order and revalidate room identity/status and
 the options flag using NOWAIT. Local lock/statement timeouts are one and five

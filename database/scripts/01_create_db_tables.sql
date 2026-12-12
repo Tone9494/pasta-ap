@@ -103,8 +103,8 @@ CREATE TABLE IF NOT EXISTS public.room_players (
 
 CREATE TABLE IF NOT EXISTS public.room_itemlink_members (
     room_id INTEGER NOT NULL,
-    group_slot_id INTEGER NOT NULL,
-    member_slot_id INTEGER NOT NULL
+    group_player_id BIGINT NOT NULL,
+    member_player_id BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS public.performance_jobs (

@@ -220,6 +220,8 @@ def _apply_cheesy_claim_updates(
                  AND p.player_slot_id = v.player_slot_id
                  AND p.claimed_by_discord_id = v.discord_id
                  AND p.is_claimable = TRUE
+                JOIN room_options AS ro ON ro.room_id = p.room_id
+                WHERE ro.is_private = FALSE AND ro.is_link_only = FALSE
                 ON CONFLICT (room_id, discord_user) DO NOTHING
                 """
             ).format(values=placeholders),

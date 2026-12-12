@@ -453,6 +453,15 @@ def _create_room_tables(connection: psycopg.Connection, room_id: int) -> None:
                 master_table,
             )
         )
+        cur.execute(
+            sql.SQL(
+                "CREATE INDEX IF NOT EXISTS {} ON {} (receiver_player_id, sphere) "
+                "WHERE (progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'"
+            ).format(
+                sql.Identifier(f"idx_room_items_{room_id}_missing_progression"),
+                master_table,
+            )
+        )
 
     connection.commit()
 
@@ -466,6 +475,26 @@ def _create_or_replace_room_master_view(connection: psycopg.Connection, room_id:
             sql.SQL(
                 """
                 CREATE OR REPLACE VIEW {master_view} AS
+                WITH missing_by_receiver AS (
+                    SELECT receiver_player_id, MIN(sphere) AS minimum
+                    FROM {master_table}
+                    WHERE (progression & 1) <> 0
+                      AND check_status IS DISTINCT FROM 'Checked'
+                    GROUP BY receiver_player_id
+                ),
+                slot_limits AS (
+                    SELECT player_id, MIN(minimum) AS minimum
+                    FROM (
+                        SELECT receiver_player_id AS player_id, minimum
+                        FROM missing_by_receiver
+                        UNION ALL
+                        SELECT links.member_player_id, missing.minimum
+                        FROM room_itemlink_members links
+                        JOIN missing_by_receiver missing ON missing.receiver_player_id = links.group_player_id
+                        WHERE links.room_id = {room_id}
+                    ) relevant_progression
+                    GROUP BY player_id
+                )
                 SELECT
                     m.id,
                     m.sphere,
@@ -493,15 +522,17 @@ def _create_or_replace_room_master_view(connection: psycopg.Connection, room_id:
                     location_entry.entry_code AS location_entry_code,
                     finder_dp.game AS game,
                     m.checked_at,
-                    m.check_status
+                    m.check_status,
+                    (limits.minimum IS NULL OR m.sphere <= limits.minimum) AS in_logic
                 FROM {master_table} m
                 JOIN room_players finder ON finder.id = m.finder_player_id
                 JOIN room_players receiver ON receiver.id = m.receiver_player_id
                 JOIN fact_datapackage_entries item_entry ON item_entry.id = m.item_entry_id
                 JOIN fact_datapackage_entries location_entry ON location_entry.id = m.location_entry_id
                 JOIN fact_datapackages finder_dp ON finder_dp.id = finder.datapackage_id
+                LEFT JOIN slot_limits limits ON limits.player_id = m.finder_player_id
                 """
-            ).format(master_view=master_view, master_table=master_table)
+            ).format(master_view=master_view, master_table=master_table, room_id=sql.Literal(int(room_id)))
         )
     connection.commit()
 
@@ -1169,14 +1200,19 @@ def _refresh_room_reference_data(
                 slot_alias=group_name,
             )
 
-        memberships = [
-            (int(room_id), group_slot_id, member_slot_id)
-            for group_slot_id, member_slots in room_generation_data.itemlink_members_by_slot.items()
-            for member_slot_id in member_slots
-        ]
+        try:
+            memberships = [
+                (int(room_id), player_id_by_slot_id[group_slot_id], player_id_by_slot_id[member_slot_id])
+                for group_slot_id, member_slots in room_generation_data.itemlink_members_by_slot.items()
+                for member_slot_id in member_slots
+            ]
+        except KeyError as exc:
+            raise RuntimeError(
+                f"Missing player slot {exc.args[0]} while saving ItemLink memberships for room {room_id}."
+            ) from exc
         if memberships:
             cur.executemany(
-                "INSERT INTO room_itemlink_members (room_id, group_slot_id, member_slot_id) VALUES (%s, %s, %s)",
+                "INSERT INTO room_itemlink_members (room_id, group_player_id, member_player_id) VALUES (%s, %s, %s)",
                 memberships,
             )
 

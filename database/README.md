@@ -51,7 +51,7 @@ connection and application role for the target installation.
 | `room_followers` | Per-room follow and admin membership. |
 | `room_options` | View revision, presentation/visibility, synchronization requests, scheduling, release settings and Cheesy tracker identity. |
 | `room_players` | Numeric slots, aliases, games, datapackages, claim ownership and tracker counters/activity. |
-| `room_itemlink_members` | ItemLink group-to-player membership using numeric slot IDs within the same room. |
+| `room_itemlink_members` | ItemLink group-to-player membership using global `room_players.id` references within the same room. |
 | `fact_datapackages` | Shared `(game, checksum)` package identity. |
 | `fact_datapackage_entries` | Numeric item/location codes and mapping texts per package. |
 | `room_items_<id>` / `room_items_view_<id>` | Generated check data and resolved frontend detail rows. |
@@ -65,16 +65,20 @@ tables, generation and writes are specified in
 
 ## ItemLink membership
 
-`room_itemlink_members` stores one row per `(room_id, group_slot_id,
-member_slot_id)`. Both slot references have composite foreign keys to
-`room_players (room_id, player_slot_id)` with `ON DELETE CASCADE`, preventing
+`room_itemlink_members` stores one row per `(room_id, group_player_id,
+member_player_id)`. Both player references are BIGINT and have composite foreign
+keys to `room_players (room_id, id)` with `ON DELETE CASCADE`, preventing
 references across rooms. A check constraint prevents self-membership. The primary
-key supports group lookup; `(room_id, member_slot_id, group_slot_id)` indexes the
+key supports group lookup; `(room_id, member_player_id, group_player_id)` indexes the
 reverse lookup. Membership is independent of Discord claims and display names.
 The generator validates that each member is a claimable player of the group's
 game and deduplicates repeated member IDs.
 
 Players and memberships are saved in the same reference-data transaction.
+`room_players (room_id, id)` has a unique constraint for these foreign keys.
+Room generation resolves Archipelago slot IDs to the newly inserted player IDs
+before writing memberships. Rebuilding a room recreates its player IDs and
+memberships together.
 
 
 ## Tracker hosts
@@ -139,12 +143,27 @@ transactionally. See [Frontend Core](../frontend/features/core/CORE.md) for owne
 ## Check fields and metrics
 
 `check_status TEXT DEFAULT 'Open'` is nullable, without an enum, check constraint
-or length limit. Unknown/null states do not appear in the three check views and
+or length limit. Unknown/null states do not appear in the frontend check tabs and
 prevent completion; tracker confirmation can set them to `Checked`.
 `checked_at TIMESTAMPTZ` is nullable with no default. Its first backend
-confirmation time is preserved by subsequent actions.
+confirmation time is preserved by subsequent actions and exposed directly in
+`room_items_view_<id>`.
 [Check states and actions](../frontend/features/core/CORE.md#check-states-and-actions) defines the
 frontend behavior. The generator creates the resolved view and room indexes.
+
+The resolved view includes a dynamic Boolean `in_logic` for every check. Each
+finder's inclusive sphere limit is the earliest sphere containing a progression
+item it has not received, including items addressed to its ItemLink groups.
+Progression is identified by `(progression & 1) <> 0`; only `Checked` confirms
+receipt. A finder with no missing relevant progression has all its checks in
+logic. All stored spheres follow the same rule. The view retains every check,
+including collected checks, and appends `in_logic` after the existing columns.
+
+The generator creates a partial index on `(receiver_player_id, sphere)` where
+`(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'` for the
+receiver-level aggregation. The view aggregates directly from the room table
+and then applies ItemLink memberships. It requires complete membership data
+using global player IDs.
 
 Performance room IDs have no foreign keys. Request details are nullable. Jobs
 permit `request_count=0` when no request was observed; missing queue/total times

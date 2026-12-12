@@ -166,9 +166,10 @@ class TrackerRoomPlayer(Base):
     __tablename__ = "room_players"
     __table_args__ = (
         UniqueConstraint("room_id", "player_slot_id", name="uq_room_players_room_slot_id"),
+        UniqueConstraint("room_id", "id", name="uq_room_players_room_id_id"),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=True)
     room_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("tracked_rooms.id", ondelete="CASCADE"),
@@ -199,20 +200,20 @@ class TrackerRoomItemlinkMember(Base):
     __tablename__ = "room_itemlink_members"
     __table_args__ = (
         ForeignKeyConstraint(
-            ["room_id", "group_slot_id"], ["room_players.room_id", "room_players.player_slot_id"],
+            ["room_id", "group_player_id"], ["room_players.room_id", "room_players.id"],
             name="fk_room_itemlink_members_group", ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["room_id", "member_slot_id"], ["room_players.room_id", "room_players.player_slot_id"],
+            ["room_id", "member_player_id"], ["room_players.room_id", "room_players.id"],
             name="fk_room_itemlink_members_member", ondelete="CASCADE",
         ),
-        CheckConstraint("group_slot_id <> member_slot_id", name="ck_room_itemlink_members_distinct_slots"),
-        Index("idx_room_itemlink_members_member", "room_id", "member_slot_id", "group_slot_id"),
+        CheckConstraint("group_player_id <> member_player_id", name="ck_room_itemlink_members_distinct_players"),
+        Index("idx_room_itemlink_members_member", "room_id", "member_player_id", "group_player_id"),
     )
 
     room_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    group_slot_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    member_slot_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_player_id: Mapped[int] = mapped_column(BIGINT, primary_key=True)
+    member_player_id: Mapped[int] = mapped_column(BIGINT, primary_key=True)
 
 
 class PerformanceJob(Base):

@@ -467,7 +467,11 @@ user with the seed, including for private rooms. POSTs require CSRF. The
 corresponding `/manage_room/<seed>/claims/` routes require room-admin rights.
 This permission is separate from access to the room's private views. The
 backend Cheesy helper updates claims and follows atomically and keeps the flag
-pending through processing. Multiple requests during a run may coalesce.
+pending through processing. Claims synchronize for all visibility modes, but
+automatic follows are created only for public rooms. Link-only rooms can be
+followed manually through a direct room link; private rooms retain admin-only
+access. Existing follows and admin roles are preserved. Multiple requests during
+a run may coalesce.
 
 `cheesy_claim_sync.js` initializes each rendered claim-sync form once, using its
 action, status URL and CSRF input. It disables the button and shows a spinner
