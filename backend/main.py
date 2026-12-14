@@ -24,6 +24,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import archi_client
 
+from database.room_tables import require_shared_storage
+
 from shared.config import get_database_url as get_shared_database_url
 from shared.config import load_config, to_bool
 from shared.performance_metrics import JobMeasurement, get_performance_metrics
@@ -196,10 +198,8 @@ class _CheesySyncRunner(_RoomDataGeneratorRunner):
 
 
 def _room_master_table_identifier(room_id: int) -> sql.Identifier:
-    return sql.Identifier(f"room_items_{int(room_id)}")
+    return sql.Identifier("room_items")
 
-def _room_master_view_identifier(room_id: int) -> sql.Identifier:
-    return sql.Identifier(f"room_items_view_{int(room_id)}")
 
 def _load_backend_config() -> dict[str, str]:
     return load_config({"DEV": "false"}, PROJECT_ROOT)
@@ -576,7 +576,8 @@ def _update_tracker_checked_rows(
                           ON location_entry.datapackage_id = finder.datapackage_id
                          AND location_entry.entry_kind = 'location'
                          AND location_entry.entry_code = v.location_code
-                        WHERE m.finder_player_id = finder.id
+                        WHERE m.room_id = finder.room_id
+                          AND m.finder_player_id = finder.id
                           AND m.location_entry_id = location_entry.id
                           AND m.check_status IS DISTINCT FROM 'Checked'
                         """
@@ -961,7 +962,7 @@ def _finish_release_request(
             UPDATE room_options
             SET release_requested_by_discord_id = CASE WHEN EXISTS (
                     SELECT 1 FROM {table}
-                    WHERE request_release = TRUE AND check_status IN ('Open', 'Filler', 'Bugged')
+                    WHERE room_id = %s AND request_release = TRUE AND check_status IN ('Open', 'Filler', 'Bugged')
                 ) THEN release_requested_by_discord_id ELSE NULL END,
                 next_auto_refresh_at = CASE WHEN %s
                     THEN clock_timestamp() + INTERVAL '1 minute' ELSE next_auto_refresh_at END,
@@ -970,7 +971,7 @@ def _finish_release_request(
                 view_revision = view_revision + CASE WHEN %s THEN 1 ELSE 0 END
             WHERE room_id = %s
             """).format(table=table),
-            (released, released, released or changed, int(room_id)),
+            (int(room_id), released, released, released or changed, int(room_id)),
         )
         return int(cur.rowcount or 0)
 
@@ -1014,11 +1015,12 @@ def _get_requested_release_rows(connection: psycopg.Connection, room_id: int) ->
                     ON finder.id = m.finder_player_id
                 JOIN fact_datapackage_entries location_entry
                     ON location_entry.id = m.location_entry_id
-                WHERE m.request_release = TRUE
+                WHERE m.room_id = %s AND m.request_release = TRUE
                   AND m.check_status IN ('Open', 'Filler', 'Bugged')
                 ORDER BY m.id ASC
                 """
-            ).format(table=table)
+            ).format(table=table),
+            (int(room_id),),
         )
         rows = cur.fetchall()
     result: list[_ReleaseRow] = []
@@ -1045,11 +1047,11 @@ def _clear_request_release_flags(connection: psycopg.Connection, room_id: int, r
                 UPDATE {table}
                 SET request_release = FALSE,
                     check_status = CASE WHEN check_status = 'Checked' THEN 'Checked' ELSE 'Release' END
-                WHERE id = ANY(%s)
+                WHERE room_id = %s AND id = ANY(%s)
                   AND request_release = TRUE
                 """
             ).format(table=table),
-            (list(row_ids),),
+            (int(room_id), list(row_ids)),
         )
         updated = int(cur.rowcount or 0)
     return updated
@@ -1069,12 +1071,12 @@ def _reset_failed_release_rows(
                 UPDATE {table}
                 SET request_release = FALSE,
                     check_status = CASE WHEN check_status = 'Bugged' THEN 'Bugged' ELSE 'Open' END
-                WHERE id = ANY(%s)
+                WHERE room_id = %s AND id = ANY(%s)
                   AND request_release = TRUE
                   AND check_status IN ('Open', 'Filler', 'Bugged')
                 """
             ).format(table=table),
-            (list(row_ids),),
+            (int(room_id), list(row_ids)),
         )
         updated = int(cur.rowcount or 0)
     return updated
@@ -1321,7 +1323,6 @@ def _cleanup_room_data(
     commit: bool = True,
 ) -> None:
     table = _room_master_table_identifier(room_id)
-    room_view = _room_master_view_identifier(room_id)
     with connection.cursor() as cur:
         cur.execute(
             """
@@ -1340,11 +1341,7 @@ def _cleanup_room_data(
     )
     with connection.cursor() as cur:
         _archive_tracked_room_done(connection, room_id, final_status, total_checks)
-        # Empty checks without holding exclusive locks on the shared FK targets.
-        cur.execute(sql.SQL("DROP VIEW IF EXISTS {}").format(room_view))
-        cur.execute("SELECT to_regclass(%s)", (table.as_string(connection),))
-        if (cur.fetchone() or (None,))[0] is not None:
-            cur.execute(sql.SQL("TRUNCATE TABLE {}").format(table))
+        cur.execute(sql.SQL("DELETE FROM {} WHERE room_id = %s").format(table), (int(room_id),))
         cur.execute(
             """
             DELETE FROM room_followers
@@ -1375,8 +1372,6 @@ def _cleanup_room_data(
             (room_id,),
         )
 
-        # DROP locks shared FK targets until commit; keep it after slow cascades.
-        cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(table))
 
     if commit:
         connection.commit()
@@ -1402,11 +1397,12 @@ def _finalize_room_if_completed(
                 SELECT EXISTS(
                     SELECT 1
                     FROM {}
-                    WHERE check_status IS DISTINCT FROM 'Checked'
+                    WHERE room_id = %s AND check_status IS DISTINCT FROM 'Checked'
                     LIMIT 1
                 )
                 """
-            ).format(table)
+            ).format(table),
+            (int(room_id),),
         )
         has_unchecked = bool((cur.fetchone() or [False])[0])
         if has_unchecked:
@@ -1720,11 +1716,17 @@ def run_worker_loop(poll_interval: float = 2) -> None:
                         time.sleep(sleep_seconds)
 
 
+def _require_database_ready() -> None:
+    with psycopg.connect(get_database_url()) as connection:
+        require_shared_storage(connection.execute)
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="[%(levelname)s] - %(message)s",
     )
+    _require_database_ready()
     room_data_runner = _RoomDataGeneratorRunner()
     cheesy_runner = _CheesySyncRunner()
     try:

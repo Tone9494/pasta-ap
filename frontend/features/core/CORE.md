@@ -58,9 +58,11 @@ database.
 | [`performance.py`](performance.py) | Request-local measurements and background-job request telemetry. |
 
 Core modules use [`session_scope()`](../../../database/db.py) for database work.
-Dynamic room object names come from [`room_tables.py`](../../../database/room_tables.py).
-The read modules use the base table `room_items_<id>` for aggregates and the
-resolved view `room_items_view_<id>` for visible detail rows.
+Shared object names come from [`room_tables.py`](../../../database/room_tables.py).
+The read modules use the base table `room_items` for aggregates and detail
+selection, resolving player and datapackage fields through joins. Every read
+and write binds `room_id`; check IDs alone do not identify a row across rooms.
+Failed-room cleanup deletes its check rows without dropping shared storage.
 
 ## Configuration
 
@@ -321,8 +323,12 @@ modes raise `ValueError` before a database query. Selected slots match the finde
 and, where enabled, the receiver. Collected rows use `get_checked_masterdata_rows`.
 
 `room_queries` applies filters and ordering in SQL before the 5,000-row detail
-limit. Text ordering for finder, receiver, item, location and game uses
-`LOWER(...)` in either direction. Numeric sphere/progression ordering retains
+limit. One statement materializes the selected rows, then resolves remaining
+display fields and restores the requested ordering. Player-name filters resolve
+matching IDs within the room before selecting checks. Fields required by sorting
+are resolved before the limit. Correlated primary-key lookups
+resolve location and item entries. Text ordering for finder, receiver, item,
+location and game uses `LOWER(...)` in either direction. Numeric sphere/progression ordering retains
 numeric semantics. Secondary ordering is sphere, finder and location ascending,
 omitting the selected primary column, followed by ID ascending. Secondary text
 ordering is also case-insensitive. Admin Marked progression priority precedes

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import BIGINT, Boolean, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Table, Text, UniqueConstraint, text
+from sqlalchemy import BIGINT, Boolean, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Index, Integer, PrimaryKeyConstraint, String, Table, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -194,6 +194,46 @@ class TrackerRoomPlayer(Base):
         nullable=True,
         index=True,
     )
+
+
+class RoomItem(Base):
+    __tablename__ = "room_items"
+    __table_args__ = (
+        PrimaryKeyConstraint("room_id", "id", name="pk_shared_room_items"),
+        ForeignKeyConstraint(["room_id", "finder_player_id"], ["room_players.room_id", "room_players.id"],
+                             name="fk_shared_room_items_finder", ondelete="CASCADE"),
+        ForeignKeyConstraint(["room_id", "receiver_player_id"], ["room_players.room_id", "room_players.id"],
+                             name="fk_shared_room_items_receiver", ondelete="CASCADE"),
+        ForeignKeyConstraint(["item_entry_id"], ["fact_datapackage_entries.id"],
+                             name="fk_shared_room_items_item", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["location_entry_id"], ["fact_datapackage_entries.id"],
+                             name="fk_shared_room_items_location", ondelete="RESTRICT"),
+        Index("idx_shared_room_items_status", "room_id", "check_status"),
+        Index("idx_shared_room_items_sphere", "room_id", "sphere"),
+        Index("idx_shared_room_items_metadata", "room_id", "sphere", "check_status", "progression",
+              postgresql_include=["finder_player_id", "receiver_player_id"]),
+        Index("idx_shared_room_items_finder", "room_id", "finder_player_id"),
+        Index("idx_shared_room_items_receiver", "room_id", "receiver_player_id"),
+        Index("idx_shared_room_items_item", "room_id", "item_entry_id"),
+        Index("idx_shared_room_items_location", "room_id", "location_entry_id"),
+        Index("idx_shared_room_items_pending", "room_id", "location_entry_id", "finder_player_id",
+              postgresql_where=text("check_status IS DISTINCT FROM 'Checked'")),
+        Index("idx_shared_room_items_missing_progression", "room_id", "receiver_player_id", "sphere",
+              postgresql_where=text("(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'")),
+    )
+
+    room_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT, Identity(), primary_key=True)
+    sphere: Mapped[int] = mapped_column(Integer, nullable=False)
+    progression: Mapped[int] = mapped_column(Integer, nullable=False)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    check_status: Mapped[str | None] = mapped_column(Text, nullable=True, server_default="Open")
+    hinted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    request_release: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    finder_player_id: Mapped[int] = mapped_column(BIGINT, nullable=False)
+    receiver_player_id: Mapped[int] = mapped_column(BIGINT, nullable=False)
+    item_entry_id: Mapped[int] = mapped_column(BIGINT, nullable=False)
+    location_entry_id: Mapped[int] = mapped_column(BIGINT, nullable=False)
 
 
 class TrackerRoomItemlinkMember(Base):

@@ -41,4 +41,8 @@ def session_scope():
 def init_db() -> None:
     import database.models  # noqa: F401
 
+    from database.room_tables import require_shared_storage
+
+    with engine.connect() as connection:
+        require_shared_storage(connection.exec_driver_sql)
     Base.metadata.create_all(bind=engine)

@@ -3,14 +3,15 @@
 ## Scope and modules
 
 `db.py` loads `DATABASE_URL` through `shared/config.py`, creates the SQLAlchemy
-engine/session factory, provides `session_scope()` and initializes ORM tables
-through `init_db()`. SQL scripts define additional database objects.
+engine/session factory, provides `session_scope()` and verifies shared storage
+before ORM initialization through `init_db()`. SQL scripts define database objects.
 
-`models.py` contains tracker host, user, room, follower, options, datapackage and
+`models.py` contains tracker host, user, room, follower, options, datapackage, check and
 performance models. The independent `tracked_rooms_done` archive and
 `website_options` use table metadata without ORM classes. `room_tables.py` provides pure
-`master_table_name(room_id)` and `master_view_name(room_id)` helpers; both convert
-the ID with `int()` and do not open a connection.
+`master_table_name(room_id)` and `master_view_name(room_id)` helpers for the fixed
+shared names. Every query must bind `room_id` explicitly. Its startup check
+verifies that the configured database provides the expected shared check storage.
 
 The root-level `database` package provides these modules independently of the
 frontend. During application setup, `frontend/features/core/performance.py`
@@ -22,22 +23,13 @@ exported to measurements.
 
 Run the current setup scripts in order:
 
-1. `scripts/01_create_db_tables.sql`: tables, columns, defaults and the activity view.
+1. `scripts/01_create_db_tables.sql`: tables, columns, defaults, the activity view and the resolved check view.
 2. `scripts/02_create_db_constraints.sql`: primary, foreign, unique and check constraints.
 3. `scripts/03_create_db_indexes.sql`: indexes, including uniqueness for queued performance jobs.
 4. `scripts/04_grant_app_user_privileges.sql`: privileges for the application role named in the script.
 
-The scripts describe the current installation schema. `CREATE TABLE IF NOT EXISTS`
-does not reconcile existing table definitions. Schema changes for an existing
-installation require the applicable reviewed migration and matching application
-code. Deployment work belongs in temporary checklists.
-
-## Migrations
-
-Manual upgrades for existing databases are stored in `migrations/`. Files use
-the naming format `YYMMDD_description.sql`; the date prefix records the script's
-creation date. Review each migration's prerequisites and use the administrator
-connection and application role for the target installation.
+The scripts define the tables, views, constraints, indexes and application-role
+privileges used by the application.
 
 ## Shared objects
 
@@ -54,14 +46,28 @@ connection and application role for the target installation.
 | `room_itemlink_members` | ItemLink group-to-player membership using global `room_players.id` references within the same room. |
 | `fact_datapackages` | Shared `(game, checksum)` package identity. |
 | `fact_datapackage_entries` | Numeric item/location codes and mapping texts per package. |
-| `room_items_<id>` / `room_items_view_<id>` | Generated check data and resolved frontend detail rows. |
+| `room_items` / `room_items_view` | Shared checks keyed by `(room_id,id)` and resolved detail rows including `room_id`. |
 | `room_latest_player_activity` | Latest player activity per room. |
 | `performance_jobs` / `performance_requests` | Technical background-job and frontend-request measurements. |
 
 Numeric `player_slot_id` is the stable slot identity within a room; slot names
-need not be unique. ItemLink slots are visible but not claimable. Backend room
-tables, generation and writes are specified in
+need not be unique. ItemLink slots are visible but not claimable. Backend check
+storage, generation and writes are specified in
 [Backend](../backend/BACKEND_OVERVIEW.md).
+
+## Check storage
+
+`room_items` stores `room_id`, `id`, `sphere`, `progression`, `checked_at`,
+`check_status`, `hinted`, `request_release` and the four player/item/location
+references. Check IDs may repeat across rooms; the primary key is `(room_id,id)`.
+New IDs use a shared BIGINT identity sequence. Finder and receiver have composite
+foreign keys to `room_players(room_id,id)` with `ON DELETE CASCADE`; item/location
+references use `ON DELETE RESTRICT`. All nine secondary indexes start with
+`room_id`. The metadata index keys `(room_id, sphere, check_status, progression)`
+and includes `finder_player_id` and `receiver_player_id` to cover sphere counts
+and player filter options. Room deletion removes its check rows before its
+players. Repeated deletions and updates rely on ordinary PostgreSQL autovacuum
+and analyze maintenance for the shared table.
 
 ## ItemLink membership
 
@@ -129,9 +135,14 @@ permission rules are documented in [Frontend Core](../frontend/features/core/COR
 
 ## Frontend access
 
-Core modules own SQL through `session_scope()`. Detail rows come from the resolved
-view. Metadata, spheres, counts and roundup read the base table; shared sphere
-rows are reused for summary and automatic display limits. Metadata resolves names
+Core modules own SQL through `session_scope()`. Detail readers select up to 5,000
+checks from the base table with all filters and ordering applied. Player-name
+filters resolve matching IDs within the room. Fields needed for sorting are
+resolved before this materialized limit; remaining display fields are resolved
+afterward in the same statement.
+Datapackage entry lookups use correlated primary-key access. Metadata, spheres,
+counts and roundup also read the base table; shared sphere rows are reused for
+summary and automatic display limits. Metadata resolves names
 in a separate session after aggregation. Ordinary page loads do not guarantee
 one shared snapshot across these reads. Live data checks revision before and
 after reading and retries a concurrently changed snapshot at most once.
@@ -147,21 +158,21 @@ or length limit. Unknown/null states do not appear in the frontend check tabs an
 prevent completion; tracker confirmation can set them to `Checked`.
 `checked_at TIMESTAMPTZ` is nullable with no default. Its first backend
 confirmation time is preserved by subsequent actions and exposed directly in
-`room_items_view_<id>`.
+`room_items_view`.
 [Check states and actions](../frontend/features/core/CORE.md#check-states-and-actions) defines the
-frontend behavior. The generator creates the resolved view and room indexes.
+frontend behavior. The schema includes the shared view and indexes.
 
 The resolved view includes a dynamic Boolean `in_logic` for every check. Each
 finder's inclusive sphere limit is the earliest sphere containing a progression
 item it has not received, including items addressed to its ItemLink groups.
 Progression is identified by `(progression & 1) <> 0`; only `Checked` confirms
 receipt. A finder with no missing relevant progression has all its checks in
-logic. All stored spheres follow the same rule. The view retains every check,
-including collected checks, and appends `in_logic` after the existing columns.
+logic. All stored spheres follow the same rule. The view includes every check,
+including collected checks, and exposes `in_logic` as its final column.
 
-The generator creates a partial index on `(receiver_player_id, sphere)` where
-`(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'` for the
-receiver-level aggregation. The view aggregates directly from the room table
+A partial index on `(room_id, receiver_player_id, sphere)` is installed where
+`(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'` for
+receiver-level aggregation. The view aggregates from the shared table by room
 and then applies ItemLink memberships. It requires complete membership data
 using global player IDs.
 

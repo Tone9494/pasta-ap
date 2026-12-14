@@ -304,13 +304,13 @@ def request_release_for_admin_marked_fillers(room_id: int, requested_by_discord_
         f"""
         UPDATE "{table_name}"
         SET request_release = TRUE
-        WHERE check_status IN ('Filler', 'Bugged')
+        WHERE room_id = :room_id AND check_status IN ('Filler', 'Bugged')
           AND request_release = FALSE
         """
     )
     try:
         with session_scope() as db_session:
-            result = db_session.execute(query)
+            result = db_session.execute(query, {"room_id": room_id_value})
             released_count = max(int(result.rowcount or 0), 0)
             if released_count < 1:
                 return 0
@@ -367,7 +367,7 @@ def request_release_for_active_sphere(room_id: int, current_sphere: int | None, 
                 WHEN check_status = 'Open' THEN 'Filler'
                 ELSE check_status
             END
-        WHERE check_status IN ('Open', 'Filler', 'Bugged')
+        WHERE room_id = :room_id AND check_status IN ('Open', 'Filler', 'Bugged')
           AND sphere <= :current_sphere
           AND (
               request_release = FALSE
@@ -377,7 +377,7 @@ def request_release_for_active_sphere(room_id: int, current_sphere: int | None, 
     )
     try:
         with session_scope() as db_session:
-            result = db_session.execute(query, {"current_sphere": sphere_value})
+            result = db_session.execute(query, {"room_id": room_id_value, "current_sphere": sphere_value})
             released_count = max(int(result.rowcount or 0), 0)
             if released_count < 1:
                 return 0

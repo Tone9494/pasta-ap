@@ -210,6 +210,7 @@ def get_open_slot_counts_for_sphere(
         return []
 
     where_parts = [
+        "masterdata.room_id = :room_id",
         "masterdata.sphere = :sphere",
         "masterdata.check_status = 'Open'",
     ]
@@ -232,7 +233,7 @@ def get_open_slot_counts_for_sphere(
 
     with session_scope() as db_session:
         try:
-            rows = db_session.execute(query, {"sphere": int(sphere)}).mappings().all()
+            rows = db_session.execute(query, {"room_id": int(room_id), "sphere": int(sphere)}).mappings().all()
         except Exception:
             logger.warning(
                 "Could not load open slot counts for room_id=%s sphere=%s",
@@ -325,11 +326,12 @@ def get_room_sphere_state(room_id: int, *, include_marked_fillers: bool = False)
             MIN(sphere) AS min_sphere,
             MAX(sphere) AS max_sphere
         FROM "{room_tables.master_table_name(room_id_value)}"
+        WHERE room_id = :room_id
         """
     )
     try:
         with session_scope() as db_session:
-            row = db_session.execute(query).mappings().first()
+            row = db_session.execute(query, {"room_id": room_id_value}).mappings().first()
     except Exception:
         logger.warning("Could not load sphere state for room_id=%s", room_id_value, exc_info=True)
         return _empty_room_sphere_state()

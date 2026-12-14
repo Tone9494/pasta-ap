@@ -9,7 +9,7 @@ checks, sends releases, synchronizes claims and archives rooms.
 | Module | Responsibility |
 | --- | --- |
 | `main.py` | Refresh scheduling, release queue, cleanup and helper process management. |
-| `Generate_Room_Data.py` | Upload decoding, tracker validation, reference data and initial room tables/views. |
+| `Generate_Room_Data.py` | Upload decoding, tracker validation, reference data and shared check writes. |
 | `archi_client.py` | WebSocket connection and `LocationChecks` delivery for a finder slot. |
 | `cheesy_sync.py` | Independent CheesyTracker claim synchronization. |
 | `../shared/trackers.py` | Shared tracker host checks and backend URL helpers. |
@@ -83,12 +83,12 @@ this directory and its `done/` and `failed/` subdirectories.
 4. Load the prepared JSON once per build attempt and compare each claimable
    player's game and location total with the static tracker. Mismatches set
    `failed` and record an English upload error.
-5. Create the room table/indexes, prepare rows from that same payload and refresh
-   reference data. Create players through a shared insert helper, write room rows
-   with PostgreSQL `COPY`, and create the resolved view. Normal slots have no
+5. Prepare rows from that same payload and refresh reference data. Create players
+   through a shared insert helper and write checks into `room_items` with
+   PostgreSQL `COPY`, including `room_id` on every row. Normal slots have no
    initial alias and are claimable; ItemLink groups use their name as the alias
    and are not claimable.
-6. Run `ANALYZE`, set `ready`, publish a view revision and schedule the first
+6. Set `ready`, publish a view revision and schedule the first
    automatic refresh two minutes after generation.
 
 Slot type 1 is claimable; type 2 is an ItemLink group stored as non-claimable.
@@ -109,9 +109,9 @@ item/location mappings, including item code `-1` as `Nothing` when absent.
 Existing IDs and texts remain unchanged; required missing IDs are appended with
 empty text. Unique constraints, conflict-tolerant inserts and subsequent reads
 coordinate concurrent creators. Package changes and room players commit in one
-reference-data transaction. Schema creation, reference data, room rows, view
-creation, analysis and status publication have separate commits; the entire build
-is not one transaction.
+reference-data transaction. Reference data, room rows and status publication
+have separate commits; the entire build is not one transaction. The database
+schema contains the shared check table, indexes and resolved view.
 
 Preparation failures attempt to move the owned upload to `failed/` before
 publishing the failure. That status update applies only while the room is
@@ -123,6 +123,9 @@ Build failures set `failed` and `generation_error`. Deadlocks roll back the curr
 transaction and retry the build up to three times with exponential backoff and
 jitter. The room remains `generating` during retries.
 
+The main entry point verifies shared check storage before launching generator
+and Cheesy helpers.
+
 ## Data and states
 
 | Object | Contents |
@@ -132,25 +135,24 @@ jitter. The room remains `generating` during retries.
 | `room_players` | Numeric slots, claims, datapackage references, collected counters and activity timestamps. |
 | `room_itemlink_members` | Global ItemLink group/member player ID pairs scoped to a room. |
 | `fact_datapackages` / `fact_datapackage_entries` | Shared game/checksum packages and numeric item/location mappings. |
-| `room_items_<id>` | Sphere, progression, player/item/location references, `check_status`, `checked_at`, `hinted` and `request_release`. |
-| `room_items_view_<id>` | Resolved detail rows, names, aliases, numeric location codes, `checked_at` and dynamic `in_logic`. |
+| `room_items` | Sphere, progression, player/item/location references, `check_status`, `checked_at`, `hinted` and `request_release`. |
+| `room_items_view` | Resolved detail rows, names, aliases, numeric location codes, `checked_at` and dynamic `in_logic`. |
 | `room_latest_player_activity` | Latest player activity timestamp per room. |
 | `tracked_rooms_done` | Independent archive with completion/deletion status, `done_at` and `total_checks`. |
 
 `hinted` is a stored boolean with default `false`. The view displays empty mapping
 texts as `Unknown Item (ID:<code>)` and `Unknown Location (ID:<code>)`.
-The generator creates a partial refresh index on `(location_entry_id,
+Setup installs a partial refresh index on `(room_id, location_entry_id,
 finder_player_id) WHERE check_status IS DISTINCT FROM 'Checked'`.
 
-The generator also creates a partial index on `(receiver_player_id, sphere)`
+Setup also installs a partial index on `(room_id, receiver_player_id, sphere)`
 where `(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'`.
-The resolved view aggregates missing progression directly from the room table
+The resolved view aggregates missing progression from the shared table, grouped by room,
 and includes ItemLink groups when calculating each finder's inclusive sphere
 limit. A check is `in_logic` when its sphere is at or below that limit; all checks
 are in logic when the finder has received every relevant progression item.
 Only `Checked` confirms receipt. All stored spheres use this rule. The Boolean
-is calculated on reads for every row, including collected checks, and follows
-the existing view columns. `checked_at` exposes the stored confirmation time.
+is calculated on reads for every row, including collected checks, and is exposed alongside `room_id`. `checked_at` exposes the stored confirmation time.
 
 `Open` is open; `Filler` and `Bugged` are marked; `Release` and `Checked` appear as
 collected. Tracker confirmation sets `Checked` and initializes a missing
@@ -315,14 +317,11 @@ an interrupted external tracker creation can be repeated.
 
 ## Completion and deletion
 
-Cleanup archives completed rooms and rooms queued as `done` or `delete`, drops
-the room view and truncates the room table when present. It then removes
-followers, options, players and the active room before dropping the room table
-as the final SQL step. Emptying checks avoids cascading individual check deletes;
-deferring the table drop keeps its exclusive locks on shared foreign-key targets
-out of the slow player-deletion phase. Player deletion still processes foreign
-keys from other room tables. These steps commit together; errors roll them back.
-Shared datapackages remain available.
+Cleanup archives completed rooms and rooms queued as `done` or `delete`, deletes
+only `room_items` rows with the selected `room_id`, then removes followers,
+options, players and the active room. Shared tables and views stay installed.
+These steps commit together; errors roll them back. The two shared player foreign
+keys enforce same-room references.
 
 The archive has no primary, foreign, unique or check constraints. Cleanup ensures
 the archive table exists. `done_at` records archival time. `total_checks` is the

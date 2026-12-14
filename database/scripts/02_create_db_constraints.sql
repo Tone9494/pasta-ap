@@ -292,4 +292,24 @@ BEGIN
         ALTER TABLE public.room_options
             ADD CONSTRAINT ck_room_options_view_revision CHECK (view_revision >= 0);
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_items'::regclass AND conname = 'fk_shared_room_items_finder') THEN
+        ALTER TABLE public.room_items ADD CONSTRAINT fk_shared_room_items_finder
+            FOREIGN KEY (room_id, finder_player_id) REFERENCES public.room_players (room_id, id) ON DELETE CASCADE;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_items'::regclass AND conname = 'fk_shared_room_items_receiver') THEN
+        ALTER TABLE public.room_items ADD CONSTRAINT fk_shared_room_items_receiver
+            FOREIGN KEY (room_id, receiver_player_id) REFERENCES public.room_players (room_id, id) ON DELETE CASCADE;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_items'::regclass AND conname = 'fk_shared_room_items_item') THEN
+        ALTER TABLE public.room_items ADD CONSTRAINT fk_shared_room_items_item
+            FOREIGN KEY (item_entry_id) REFERENCES public.fact_datapackage_entries (id) ON DELETE RESTRICT;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.room_items'::regclass AND conname = 'fk_shared_room_items_location') THEN
+        ALTER TABLE public.room_items ADD CONSTRAINT fk_shared_room_items_location
+            FOREIGN KEY (location_entry_id) REFERENCES public.fact_datapackage_entries (id) ON DELETE RESTRICT;
+    END IF;
+
 END $$;

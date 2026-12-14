@@ -91,9 +91,8 @@ psql --username=postgres --dbname=tracker_db --set=ON_ERROR_STOP=1 --file=databa
 
 Use connection options matching your server if it is not local. Run the setup
 before starting the application: frontend ORM initialization alone does not
-install the complete schema. The backend creates per-room tables and views
-using the application role. Existing installations need a reviewed schema
-upgrade rather than a rerun of `CREATE TABLE IF NOT EXISTS` statements. See the
+install the complete schema. Checks share `room_items` and the resolved
+`room_items_view`, with all operations scoped by `room_id`. See the
 [database reference](database/README.md).
 
 ## Running locally

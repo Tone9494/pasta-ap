@@ -6,6 +6,8 @@ The PASTA Flask frontend provides Discord login, room creation and navigation,
 check views, claims, room administration and release requests. PostgreSQL holds
 shared room state; each browser keeps its applied filters and identity in a
 Flask session. The backend consumes the work flags written by frontend actions.
+Checks use the shared `room_items` table and `room_items_view`, always scoped by
+`room_id`. Startup verifies shared check storage before ORM initialization.
 
 `app.py` owns application setup and every HTTP route definition. Routes coordinate
 request validation, access checks, domain operations and responses. Short helpers

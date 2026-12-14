@@ -24,6 +24,7 @@ MAINPATH = Path(__file__).resolve().parent.parent
 if str(MAINPATH) not in sys.path:
     sys.path.insert(0, str(MAINPATH))
 
+from database.room_tables import require_shared_storage
 from shared.config import get_database_url as get_shared_database_url
 from shared.atomic_files import atomic_write
 from shared.performance_metrics import get_performance_metrics
@@ -245,11 +246,7 @@ def _move_to_directory(source_file: Path, target_directory: Path) -> None:
 
 
 def _room_master_table_identifier(room_id: int) -> sql.Identifier:
-    return sql.Identifier(f"room_items_{int(room_id)}")
-
-
-def _room_master_view_identifier(room_id: int) -> sql.Identifier:
-    return sql.Identifier(f"room_items_view_{int(room_id)}")
+    return sql.Identifier("room_items")
 
 
 def get_database_url() -> str:
@@ -367,174 +364,6 @@ def _get_room_data(connection: psycopg.Connection, room_id: int) -> dict:
         "id": int(row[0]),
         "tracker_link": row[1],
     }
-
-
-def _create_room_tables(connection: psycopg.Connection, room_id: int) -> None:
-    master_table = _room_master_table_identifier(room_id)
-
-    with connection.cursor() as cur:
-        cur.execute(
-            sql.SQL(
-                """
-                CREATE TABLE IF NOT EXISTS {} (
-                    id BIGSERIAL PRIMARY KEY,
-                    sphere INTEGER NOT NULL,
-                    progression INTEGER NOT NULL,
-                    checked_at TIMESTAMPTZ,
-                    check_status TEXT DEFAULT 'Open',
-                    hinted BOOLEAN NOT NULL DEFAULT FALSE,
-                    request_release BOOLEAN NOT NULL DEFAULT FALSE,
-                    finder_player_id BIGINT NOT NULL,
-                    receiver_player_id BIGINT NOT NULL,
-                    item_entry_id BIGINT NOT NULL,
-                    location_entry_id BIGINT NOT NULL,
-                    CONSTRAINT fk_room_items_finder_player
-                        FOREIGN KEY (finder_player_id)
-                        REFERENCES room_players(id)
-                        ON DELETE CASCADE,
-                    CONSTRAINT fk_room_items_receiver_player
-                        FOREIGN KEY (receiver_player_id)
-                        REFERENCES room_players(id)
-                        ON DELETE CASCADE,
-                    CONSTRAINT fk_room_items_item_entry
-                        FOREIGN KEY (item_entry_id)
-                        REFERENCES fact_datapackage_entries(id)
-                        ON DELETE RESTRICT,
-                    CONSTRAINT fk_room_items_location_entry
-                        FOREIGN KEY (location_entry_id)
-                        REFERENCES fact_datapackage_entries(id)
-                        ON DELETE RESTRICT
-                )
-                """
-            ).format(master_table)
-        )
-        cur.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (check_status)").format(
-                sql.Identifier(f"idx_room_items_{room_id}_check_status"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (sphere)").format(
-                sql.Identifier(f"idx_room_items_{room_id}_sphere"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (finder_player_id)").format(
-                sql.Identifier(f"idx_room_items_{room_id}_finder_player_id"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (receiver_player_id)").format(
-                sql.Identifier(f"idx_room_items_{room_id}_receiver_player_id"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (item_entry_id)").format(
-                sql.Identifier(f"idx_room_items_{room_id}_item_entry_id"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (location_entry_id)").format(
-                sql.Identifier(f"idx_room_items_{room_id}_location_entry_id"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL(
-                "CREATE INDEX IF NOT EXISTS {} ON {} (location_entry_id, finder_player_id) "
-                "WHERE check_status IS DISTINCT FROM 'Checked'"
-            ).format(
-                sql.Identifier(f"idx_room_items_{room_id}_pending_location_finder"),
-                master_table,
-            )
-        )
-        cur.execute(
-            sql.SQL(
-                "CREATE INDEX IF NOT EXISTS {} ON {} (receiver_player_id, sphere) "
-                "WHERE (progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'"
-            ).format(
-                sql.Identifier(f"idx_room_items_{room_id}_missing_progression"),
-                master_table,
-            )
-        )
-
-    connection.commit()
-
-
-def _create_or_replace_room_master_view(connection: psycopg.Connection, room_id: int) -> None:
-    master_table = _room_master_table_identifier(room_id)
-    master_view = _room_master_view_identifier(room_id)
-
-    with connection.cursor() as cur:
-        cur.execute(
-            sql.SQL(
-                """
-                CREATE OR REPLACE VIEW {master_view} AS
-                WITH missing_by_receiver AS (
-                    SELECT receiver_player_id, MIN(sphere) AS minimum
-                    FROM {master_table}
-                    WHERE (progression & 1) <> 0
-                      AND check_status IS DISTINCT FROM 'Checked'
-                    GROUP BY receiver_player_id
-                ),
-                slot_limits AS (
-                    SELECT player_id, MIN(minimum) AS minimum
-                    FROM (
-                        SELECT receiver_player_id AS player_id, minimum
-                        FROM missing_by_receiver
-                        UNION ALL
-                        SELECT links.member_player_id, missing.minimum
-                        FROM room_itemlink_members links
-                        JOIN missing_by_receiver missing ON missing.receiver_player_id = links.group_player_id
-                        WHERE links.room_id = {room_id}
-                    ) relevant_progression
-                    GROUP BY player_id
-                )
-                SELECT
-                    m.id,
-                    m.sphere,
-                    m.progression,
-                    m.finder_player_id,
-                    m.receiver_player_id,
-                    finder.player_slotname AS finder,
-                    receiver.player_slotname AS receiver,
-                    finder.slot_alias AS finder_slot_alias,
-                    receiver.slot_alias AS receiver_slot_alias,
-                    (
-                        CASE
-                            WHEN TRIM(COALESCE(item_entry.entry_text, '')) = ''
-                            THEN 'Unknown Item (ID:' || item_entry.entry_code::TEXT || ')'
-                            ELSE item_entry.entry_text
-                        END
-                    )::VARCHAR(512) AS item,
-                    (
-                        CASE
-                            WHEN TRIM(COALESCE(location_entry.entry_text, '')) = ''
-                            THEN 'Unknown Location (ID:' || location_entry.entry_code::TEXT || ')'
-                            ELSE location_entry.entry_text
-                        END
-                    )::VARCHAR(512) AS location,
-                    location_entry.entry_code AS location_entry_code,
-                    finder_dp.game AS game,
-                    m.checked_at,
-                    m.check_status,
-                    (limits.minimum IS NULL OR m.sphere <= limits.minimum) AS in_logic
-                FROM {master_table} m
-                JOIN room_players finder ON finder.id = m.finder_player_id
-                JOIN room_players receiver ON receiver.id = m.receiver_player_id
-                JOIN fact_datapackage_entries item_entry ON item_entry.id = m.item_entry_id
-                JOIN fact_datapackage_entries location_entry ON location_entry.id = m.location_entry_id
-                JOIN fact_datapackages finder_dp ON finder_dp.id = finder.datapackage_id
-                LEFT JOIN slot_limits limits ON limits.player_id = m.finder_player_id
-                """
-            ).format(master_view=master_view, master_table=master_table, room_id=sql.Literal(int(room_id)))
-        )
-    connection.commit()
 
 
 def _api_get_json(url: str, session: requests.Session | None = None) -> Any:
@@ -1133,7 +962,7 @@ def _refresh_room_reference_data(
     games = [game for game in games if game]
 
     with connection.cursor() as cur:
-        cur.execute(sql.SQL("DELETE FROM {}").format(master_table))
+        cur.execute(sql.SQL("DELETE FROM {} WHERE room_id = %s").format(master_table), (int(room_id),))
         cur.execute("DELETE FROM room_players WHERE room_id = %s", (int(room_id),))
 
         for game in games:
@@ -1231,14 +1060,14 @@ def _write_masterdata(
     write_start = time.perf_counter()
     table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
-        cur.execute(sql.SQL("DELETE FROM {}").format(table))
+        cur.execute(sql.SQL("DELETE FROM {} WHERE room_id = %s").format(table), (int(room_id),))
         if not room_rows:
             connection.commit()
             logger.info("DB write timing room_id=%s: total=%.2fs rows=0", room_id, time.perf_counter() - write_start)
             return
 
         copy_sql = sql.SQL(
-            "COPY {} (sphere, progression, finder_player_id, receiver_player_id, item_entry_id, location_entry_id) FROM STDIN"
+            "COPY {} (room_id, sphere, progression, finder_player_id, receiver_player_id, item_entry_id, location_entry_id) FROM STDIN"
         ).format(table)
         with cur.copy(copy_sql) as copy:
             for row in room_rows:
@@ -1282,6 +1111,7 @@ def _write_masterdata(
 
                 copy.write_row(
                     (
+                        int(room_id),
                         int(row["sphere"]),
                         int(row["progression"]),
                         int(finder_player_id),
@@ -1297,13 +1127,6 @@ def _write_masterdata(
         time.perf_counter() - write_start,
         len(room_rows),
     )
-
-
-def _analyze_room_master_table(connection: psycopg.Connection, room_id: int) -> None:
-    table = _room_master_table_identifier(room_id)
-    with connection.cursor() as cur:
-        cur.execute(sql.SQL("ANALYZE {}").format(table))
-    connection.commit()
 
 
 def _extract_room_id_from_room_file(room_file: Path) -> int | None:
@@ -1338,8 +1161,6 @@ def _build_claimed_room(
                     http_session=http_session,
                     connection=connection,
                 )
-            with measurement.phase("create_room_schema"):
-                _create_room_tables(connection, room_id)
             with measurement.phase("build_room_rows"):
                 room_rows, room_generation_data = _build_room_rows_for_room(room_data, room_payload)
             with measurement.phase("refresh_reference_data"):
@@ -1355,14 +1176,10 @@ def _build_claimed_room(
                     item_entry_id_by_game_code,
                     location_entry_id_by_game_code,
                 )
-            with measurement.phase("create_room_view"):
-                _create_or_replace_room_master_view(connection, room_id)
-            with measurement.phase("analyze_masterdata"):
-                _analyze_room_master_table(connection, room_id)
             with measurement.phase("set_ready_status"):
                 _set_room_status(connection, room_id, "ready", generation_error=None)
             logger.info(
-                "Created/verified tables and wrote %s rows to room_items_%s from room_%s.json. "
+                "Wrote %s rows to room_items for room_id=%s from room_%s.json. "
                 "Status set to 'ready'.",
                 len(room_rows),
                 room_id,
@@ -1500,6 +1317,8 @@ def run_forever() -> None:
     database_url = get_database_url()
     with requests.Session() as http_session:
         with psycopg.connect(database_url) as connection:
+            require_shared_storage(connection.execute)
+            connection.commit()
             while True:
                 processed_any = False
                 room_files = sorted(ROOM_EXTRACTED_DATA_DIR.glob("*.archipelago"))

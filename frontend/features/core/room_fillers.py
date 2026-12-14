@@ -27,11 +27,11 @@ def mark_masterdata_row_filler_for_user(
                 f"""
                 SELECT id, finder, progression
                 FROM "{room_tables.master_view_name(room_id)}"
-                WHERE id = :row_id
+                WHERE room_id = :room_id AND id = :row_id
                 LIMIT 1
                 """
             ),
-            {"row_id": int(row_id)},
+            {"room_id": int(room_id), "row_id": int(row_id)},
         ).mappings().first()
         if row is None:
             return False, "Item not found."
@@ -82,20 +82,20 @@ def _set_filler_flag(db_session, room_id: int, row_id: int, marked: bool, mark_s
                            ELSE check_status
                        END AS next_status
                 FROM "{room_tables.master_table_name(room_id)}"
-                WHERE id = :row_id
+                WHERE room_id = :room_id AND id = :row_id
                 FOR UPDATE
             ), updated AS (
                 UPDATE "{room_tables.master_table_name(room_id)}" AS item
                 SET check_status = target.next_status
                 FROM target
-                WHERE item.id = target.id
+                WHERE item.room_id = :room_id AND item.id = target.id
                   AND item.check_status IS DISTINCT FROM target.next_status
                 RETURNING item.id
             )
             SELECT id, EXISTS (SELECT 1 FROM updated) AS changed FROM target
             """
         ),
-        {"row_id": int(row_id), "marked": bool(marked), "mark_status": mark_status},
+        {"room_id": int(room_id), "row_id": int(row_id), "marked": bool(marked), "mark_status": mark_status},
     ).mappings().first()
     if result is None:
         return False
@@ -132,7 +132,7 @@ def return_marked_filler_for_user(discord_user_id: str, room_id: int, row_id: in
                 UPDATE "{room_tables.master_table_name(room_id)}" AS room_item
                 SET check_status = 'Open'
                 FROM room_players AS finder_player
-                WHERE room_item.id = :row_id
+                WHERE room_item.room_id = :room_id AND room_item.id = :row_id
                   AND room_item.check_status IN ('Filler', 'Bugged')
                   AND finder_player.id = room_item.finder_player_id
                   AND finder_player.room_id = :room_id

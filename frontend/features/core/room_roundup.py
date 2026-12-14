@@ -176,7 +176,7 @@ def get_roundup_data(room_id: int, sphere_min: int, sphere_max: int) -> RoundupD
         WITH filtered_items AS MATERIALIZED (
             SELECT check_status, finder_player_id
             FROM "{room_tables.master_table_name(room_id_value)}"
-            WHERE sphere >= :sphere_min
+            WHERE room_id = :room_id AND sphere >= :sphere_min
               AND sphere <= :sphere_max
         ),
         stats AS (

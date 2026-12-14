@@ -127,6 +127,7 @@ def _build_room_metadata_query(
             SELECT sphere, check_status, (progression & 1) <> 0 AS is_progression,
                    COUNT(*) AS check_count
             FROM "{table_name}"
+            WHERE room_id = :room_id
             GROUP BY sphere, check_status, (progression & 1) <> 0
         )
         """,
@@ -155,7 +156,7 @@ def _build_room_metadata_query(
                     FROM (
                         SELECT DISTINCT sphere, {role}_player_id AS player_id
                         FROM "{table_name}"
-                        WHERE {filter_predicate}
+                        WHERE room_id = :room_id AND {filter_predicate}
                     ) matching_players
                     GROUP BY sphere
                 )
@@ -208,7 +209,7 @@ def get_room_view_metadata(
 
     try:
         with session_scope() as db_session:
-            raw_rows = db_session.execute(query).mappings().all()
+            raw_rows = db_session.execute(query, {"room_id": room_id_value}).mappings().all()
     except Exception:
         if room_live_updates.strict_reads_enabled():
             raise

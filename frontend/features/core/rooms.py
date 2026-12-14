@@ -351,7 +351,6 @@ def delete_failed_room_with_generation_data(room_id: int) -> bool:
         return False
 
     table_name = room_tables.master_table_name(room_id_value)
-    view_name = room_tables.master_view_name(room_id_value)
 
     with session_scope() as db_session:
         row = db_session.query(TrackerLink).filter(TrackerLink.id == room_id_value).first()
@@ -360,8 +359,7 @@ def delete_failed_room_with_generation_data(room_id: int) -> bool:
         if str(row.room_status or "").strip().lower() != "failed":
             return False
 
-        db_session.execute(text(f'DROP VIEW IF EXISTS "{view_name}"'))
-        db_session.execute(text(f'DROP TABLE IF EXISTS "{table_name}"'))
+        db_session.execute(text(f'DELETE FROM "{table_name}" WHERE room_id = :room_id'), {"room_id": room_id_value})
         db_session.delete(row)
     return True
 

@@ -47,6 +47,8 @@ def _build_row_filter_clause(
     progression_values: list[str],
     filter_finders: list[str],
     slot_match: str,
+    *,
+    use_player_ids: bool = False,
 ) -> tuple[str, dict[str, str | int]]:
     conditions: list[str] = []
     params: dict[str, str | int] = {}
@@ -74,16 +76,25 @@ def _build_row_filter_clause(
             placeholder_names.append(f":{key}")
             params[key] = value
         placeholders = ", ".join(placeholder_names)
+        finder_column, receiver_column = "finder", "receiver"
+        if use_player_ids:
+            placeholders = (
+                "SELECT id FROM room_players WHERE room_id = :room_id "
+                f"AND player_slotname IN ({placeholders})"
+            )
+            finder_column, receiver_column = "finder_player_id", "receiver_player_id"
         if slot_match == "finder":
-            conditions.append(f"finder IN ({placeholders})")
+            conditions.append(f"{finder_column} IN ({placeholders})")
         elif slot_match == "receiver":
-            conditions.append(f"receiver IN ({placeholders})")
+            conditions.append(f"{receiver_column} IN ({placeholders})")
         else:
-            conditions.append(f"(finder IN ({placeholders}) OR receiver IN ({placeholders}))")
+            conditions.append(f"({finder_column} IN ({placeholders}) OR {receiver_column} IN ({placeholders}))")
     return "".join(f" AND {condition}" for condition in conditions), params
 
 
-def _build_row_order_clause(sort_by: str, sort_dir: str, *, prioritize_progression: bool = False) -> str:
+def _build_row_order_clause(
+    sort_by: str, sort_dir: str, *, prioritize_progression: bool = False, include_limit: bool = True,
+) -> str:
     sort_key = (sort_by or "").strip().lower()
     sort_map = {value: value for value in ("sphere", "finder", "receiver", "item", "location", "progression", "game")}
     selected_column = sort_map.get(sort_key, "sphere")
@@ -94,7 +105,103 @@ def _build_row_order_clause(sort_by: str, sort_dir: str, *, prioritize_progressi
     order_terms.append("id ASC")
     if prioritize_progression:
         order_terms.insert(0, "CASE WHEN (progression & 1) <> 0 THEN 0 ELSE 1 END ASC")
-    return f" ORDER BY {', '.join(order_terms)} LIMIT 5000"
+    return f" ORDER BY {', '.join(order_terms)}" + (" LIMIT 5000" if include_limit else "")
+
+
+def _entry_display_expression(alias: str, kind: str) -> str:
+    return (
+        f"(CASE WHEN TRIM(COALESCE({alias}.entry_text, '')) = '' "
+        f"THEN 'Unknown {kind} (ID:' || {alias}.entry_code::TEXT || ')' "
+        f"ELSE {alias}.entry_text END)::VARCHAR(512)"
+    )
+
+
+def _entry_lookup_join(alias: str, reference: str) -> str:
+    # Keep the lookup correlated so the planner uses the entry primary key
+    # instead of hashing the complete shared datapackage entry table.
+    return (
+        f"JOIN LATERAL (SELECT entry_text, entry_code FROM fact_datapackage_entries "
+        f"WHERE id = {reference} OFFSET 0) {alias} ON TRUE"
+    )
+
+
+def _build_detail_row_query(
+    room_id: int,
+    where_clause: str,
+    filter_clause: str,
+    sort_by: str,
+    sort_dir: str,
+    *,
+    prioritize_progression: bool = False,
+) -> str:
+    sort_key = (sort_by or "").strip().lower()
+    order_clause = _build_row_order_clause(
+        sort_by, sort_dir, prioritize_progression=prioritize_progression, include_limit=False,
+    )
+    selection_columns = [
+        "m.room_id", "m.id", "m.sphere", "m.progression", "m.check_status",
+        "m.finder_player_id", "m.receiver_player_id", "m.item_entry_id", "finder.datapackage_id",
+        "finder.player_slotname AS finder",
+        f"{_entry_display_expression('location_entry', 'Location')} AS location",
+        "location_entry.entry_code AS location_entry_code",
+    ]
+    selection_joins = [
+        "JOIN room_players finder ON finder.id = m.finder_player_id AND finder.room_id = m.room_id",
+        _entry_lookup_join("location_entry", "m.location_entry_id"),
+    ]
+    display_columns = ["selected.id", "selected.sphere", "selected.progression", "selected.finder"]
+    display_joins = []
+    optional_columns = (
+        (
+            "receiver", sort_key == "receiver", "receiver.player_slotname",
+            "JOIN room_players receiver ON receiver.id = {source}.receiver_player_id "
+            "AND receiver.room_id = {source}.room_id",
+        ),
+        (
+            "item", sort_key == "item", _entry_display_expression("item_entry", "Item"),
+            _entry_lookup_join("item_entry", "{source}.item_entry_id"),
+        ),
+        (
+            "game", sort_key == "game", "finder_dp.game",
+            "JOIN fact_datapackages finder_dp ON finder_dp.id = {source}.datapackage_id",
+        ),
+    )
+    for name, needed_for_selection, expression, join in optional_columns:
+        if needed_for_selection:
+            selection_columns.append(f"{expression} AS {name}")
+            source = "finder" if name == "game" else "m"
+            selection_joins.append(join.format(source=source))
+            display_columns.append(f"selected.{name}")
+        else:
+            display_joins.append(join.format(source="selected"))
+            display_columns.append(f"{expression} AS {name}")
+    display_columns.extend(["selected.location", "selected.location_entry_code", "selected.check_status"])
+    selection_columns_sql = ",\n                    ".join(selection_columns)
+    selection_joins_sql = "\n                ".join(selection_joins)
+    display_columns_sql = ",\n                ".join(display_columns)
+    display_joins_sql = "\n            ".join(display_joins)
+    # Filters and the complete ordering must run before materializing the limit.
+    # The final ordering restores the same order after the display-only joins.
+    return f"""
+        WITH selected AS MATERIALIZED (
+            SELECT * FROM (
+                SELECT
+                    {selection_columns_sql}
+                FROM "{room_tables.master_table_name(room_id)}" m
+                {selection_joins_sql}
+                WHERE m.room_id = :room_id AND {where_clause}
+            ) candidates
+            WHERE TRUE{filter_clause}
+            {order_clause} LIMIT 5000
+        )
+        SELECT * FROM (
+            SELECT
+                {display_columns_sql}
+            FROM selected
+            {display_joins_sql}
+        ) displayed
+        {order_clause}
+    """
 
 
 def _execute_row_query(room_id: int, query: str, params: dict, *, warning_message: str) -> list:
@@ -164,18 +271,15 @@ def get_unchecked_masterdata_rows(
         progression_values if allow_progression_filter else [],
         filter_finders,
         "both" if filter_match_receiver else "finder",
+        use_player_ids=True,
     )
     where_clause = "check_status = 'Open'" if view_mode == "open" else "check_status IN ('Filler', 'Bugged')"
-    query = (
-        f"SELECT id, sphere, progression, finder, receiver, item, location, location_entry_code, game, check_status "
-        f'FROM "{room_tables.master_view_name(room_id)}" '
-        f"WHERE {where_clause}{filter_clause}"
-    )
-    query += _build_row_order_clause(
-        sort_by, sort_dir, prioritize_progression=view_mode == "marked" and prioritize_progression_fillers,
+    query = _build_detail_row_query(
+        room_id, where_clause, filter_clause, sort_by, sort_dir,
+        prioritize_progression=view_mode == "marked" and prioritize_progression_fillers,
     )
     rows = _execute_row_query(
-        room_id, query, params, warning_message="Could not load unchecked masterdata rows for room_id=%s",
+        room_id, query, {**params, "room_id": int(room_id)}, warning_message="Could not load unchecked masterdata rows for room_id=%s",
     )
     return [{**_format_masterdata_row(row), "check_status": str(row.get("check_status") or "")} for row in rows]
 
@@ -199,16 +303,14 @@ def get_checked_masterdata_rows(
     progression_values = room_filters.normalize_progression_values(filter_progression_values, reject_unknown=True)
     if progression_values is None:
         return []
+    slot_match = room_filters.normalize_slot_match(filter_slot_match)
     filter_clause, params = _build_row_filter_clause(
-        sphere_bounds, progression_values, filter_finders, room_filters.normalize_slot_match(filter_slot_match),
+        sphere_bounds, progression_values, filter_finders, slot_match, use_player_ids=True,
     )
-    query = (
-        f"SELECT id, sphere, progression, finder, receiver, item, location, location_entry_code, game "
-        f'FROM "{room_tables.master_view_name(room_id)}" '
-        f"WHERE check_status IN ('Checked', 'Release'){filter_clause}"
+    query = _build_detail_row_query(
+        room_id, "check_status IN ('Checked', 'Release')", filter_clause, sort_by, sort_dir,
     )
-    query += _build_row_order_clause(sort_by, sort_dir)
     rows = _execute_row_query(
-        room_id, query, params, warning_message="Could not load checked masterdata rows for room_id=%s",
+        room_id, query, {**params, "room_id": int(room_id)}, warning_message="Could not load checked masterdata rows for room_id=%s",
     )
     return [_format_masterdata_row(row) for row in rows]

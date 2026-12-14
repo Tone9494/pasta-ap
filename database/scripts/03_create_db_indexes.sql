@@ -97,3 +97,19 @@ WHERE is_slow = TRUE;
 CREATE INDEX IF NOT EXISTS idx_performance_requests_room_endpoint_started
 ON public.performance_requests (room_id, endpoint, request_started_at DESC)
 WHERE room_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_status ON public.room_items (room_id, check_status);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_sphere ON public.room_items (room_id, sphere);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_metadata
+    ON public.room_items (room_id, sphere, check_status, progression)
+    INCLUDE (finder_player_id, receiver_player_id);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_finder ON public.room_items (room_id, finder_player_id);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_receiver ON public.room_items (room_id, receiver_player_id);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_item ON public.room_items (room_id, item_entry_id);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_location ON public.room_items (room_id, location_entry_id);
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_pending
+    ON public.room_items (room_id, location_entry_id, finder_player_id)
+    WHERE check_status IS DISTINCT FROM 'Checked';
+CREATE INDEX IF NOT EXISTS idx_shared_room_items_missing_progression
+    ON public.room_items (room_id, receiver_player_id, sphere)
+    WHERE (progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked';
