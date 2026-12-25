@@ -17,6 +17,12 @@ scripts `01` through `04` in `database/scripts/`.
 
 ## Job records
 
+For `cheesy_sync`, the frontend records `manual` for a button request and
+`admin_open` for work requested on opening an admin page. Requests that join
+pending work do not queue another job. Timed worker executions use
+`automatic`. A worker execution without a matching recorded request can
+appear as `backend`. Tracker refresh sampling does not apply to Cheesy jobs.
+
 `performance_jobs` stores requested/start/finish times, queue/execution/total
 milliseconds, job type, trigger, status, numeric room ID, attempt/request counts,
 worker ID, error class and controlled phase timings. Room IDs have no foreign key,

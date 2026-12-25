@@ -135,6 +135,8 @@ class TrackerRoomOptions(Base):
     auto_refresh_no_change_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     request_update: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     request_cheesy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_cheesy_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cheesy_retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cheesy_tracker_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     collected_locations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 

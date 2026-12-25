@@ -1107,6 +1107,10 @@ def manage_room_release(room_seed: str):
                 message = "The room is not reachable or the port was wrong."
             elif connection_result == "password_invalid":
                 message = "The connection was not possible. One of the passwords is incorrect."
+            elif connection_result == "room_size_mismatch":
+                message = "Could not verify the room's player count. Check the port before trying again."
+            elif connection_result != "ok":
+                message = "Could not verify the room. Please try again later."
             elif release_action == "release_all_user_fillers":
                 released_count = room_releases.request_release_for_admin_marked_fillers(room_id_value, user_id)
                 message = f"{released_count} Locations were released"
@@ -1424,8 +1428,13 @@ def manage_room_claims_sync_cheesy(room_seed: str):
     if not room or not room.get("is_admin"):
         return redirect(url_for("dashboard"))
 
-    room_sync.request_cheesy_claim_sync(int(room["id"]), str(room.get("tracker_link") or ""))
-    return redirect(url_for("manage_room_claims", room_seed=room_seed))
+    submitted = room_sync.request_cheesy_claim_sync(int(room["id"]), str(room.get("tracker_link") or ""))
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify(ok=submitted), 200 if submitted else 503
+    destination = {"admins": "manage_room_admins", "roundup": "manage_room_roundup"}.get(
+        request.form.get("section"), "manage_room_claims",
+    )
+    return redirect(url_for(destination, room_seed=room_seed))
 
 
 def _get_room_for_cheesy_sync_request(room_seed: str):
@@ -1453,7 +1462,9 @@ def room_claim_sync_cheesy(room_seed: str):
     if not room:
         return "Room not found.", 404
 
-    room_sync.request_cheesy_claim_sync(int(room["id"]), str(room.get("tracker_link") or ""))
+    submitted = room_sync.request_cheesy_claim_sync(int(room["id"]), str(room.get("tracker_link") or ""))
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify(ok=submitted), 200 if submitted else 503
     return redirect(url_for("room_claim", room_seed=room_seed))
 
 
@@ -1465,11 +1476,19 @@ def room_claim_cheesy_sync_status(room_seed: str):
     if not room:
         return jsonify({"ok": False, "message": "Room not found."}), 404
 
-    state = room_sync.get_room_cheesy_sync_state(int(room["id"]))
-    return jsonify({"ok": True, "request_pending": bool(state.get("request_pending"))})
+    return _cheesy_status_response(int(room["id"]))
 
 
-@app.route("/manage_room/<string:room_seed>/claims/cheesy-sync-status")
+def _cheesy_status_response(room_id: int, *, submitted: bool = False):
+    state = room_sync.get_room_cheesy_sync_state(room_id)
+    if not state.get("read_ok", True):
+        return jsonify(ok=False), 503
+    if submitted:
+        state["submitted"] = True
+    return jsonify(ok=True, **state)
+
+
+@app.route("/manage_room/<string:room_seed>/claims/cheesy-sync-status", methods=["GET", "POST"])
 def manage_room_claims_cheesy_sync_status(room_seed: str):
     user = pages.get_user()
     if not user:
@@ -1482,8 +1501,12 @@ def manage_room_claims_cheesy_sync_status(room_seed: str):
     if not room or not room.get("is_admin"):
         return jsonify({"ok": False, "message": "Room not found."}), 404
 
-    state = room_sync.get_room_cheesy_sync_state(int(room["id"]))
-    return jsonify({"ok": True, "request_pending": bool(state.get("request_pending"))})
+    if request.method == "POST":
+        if not pages.validate_csrf_token(request.form.get("csrf_token", "")):
+            return jsonify(ok=False), 400
+        submitted = room_sync.request_cheesy_on_admin_open(int(room["id"]))
+        return _cheesy_status_response(int(room["id"]), submitted=submitted)
+    return _cheesy_status_response(int(room["id"]))
 
 
 # Follows and slot claims.

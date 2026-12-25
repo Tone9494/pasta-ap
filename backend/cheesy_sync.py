@@ -1,3 +1,4 @@
+from collections import deque
 import logging
 from pathlib import Path
 import sys
@@ -11,25 +12,67 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from shared.config import get_database_url
+from backend import worker_runtime
+from shared import sync_intervals as intervals
+from shared.config import get_database_url, load_config, to_bool
 from shared.performance_metrics import get_performance_metrics
 
 
 logger = logging.getLogger("backend.cheesy_sync")
 CHEESY_TRACKER_BASE_URL = "https://cheesetrackers.theincrediblewheelofchee.se/api"
-CHEESY_WORKER_LOCK_NAME = "spheretracker:cheesy_sync:worker"
+CHEESY_WORKER_LOCK_NAME = "pasta:cheesy_sync:worker"
 WRITE_MAX_ATTEMPTS = 3
-POLL_INTERVAL_SECONDS = 2
-RECONNECT_DELAY_SECONDS = 5
 
 
-def _try_acquire_worker_lock(connection: psycopg.Connection) -> bool:
+# Use the same eligibility test during planning and immediately before HTTP.
+# A failed attempt has its own deadline, including after a manual retry.
+_AUTO_DUE = """
+    tr.room_status IN ('ready', 'stale')
+    AND ro.request_cheesy = FALSE
+    AND ro.cheesy_tracker_id ~ '[^[:space:]]'
+    AND CASE WHEN ro.cheesy_retry_after IS NOT NULL THEN ro.cheesy_retry_after <= NOW()
+             ELSE ro.last_cheesy_sync_at IS NULL OR ro.last_cheesy_sync_at <= NOW() -
+                 CASE WHEN tr.room_status = 'ready' THEN %s ELSE %s END
+        END
+"""
+
+
+def _plan_automatic_syncs(connection: psycopg.Connection) -> deque[int]:
+    # Queue only a minute of IDs in memory. Requested work always takes priority.
     with connection.cursor() as cur:
         cur.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
-            (CHEESY_WORKER_LOCK_NAME,),
+            f"""
+            SELECT ro.room_id FROM room_options ro JOIN tracked_rooms tr ON tr.id = ro.room_id
+            WHERE {_AUTO_DUE}
+            ORDER BY ro.last_cheesy_sync_at ASC NULLS FIRST, ro.room_id
+            LIMIT %s
+            """,
+            (intervals.CHEESY_READY_INTERVAL, intervals.CHEESY_STALE_INTERVAL,
+             max(1, intervals.CHEESY_PLANNING_INTERVAL // intervals.CHEESY_AUTO_GAP)),
         )
-        return bool(cur.fetchone()[0])
+        return deque(row[0] for row in cur.fetchall())
+
+
+def _claim_automatic_sync(connection: psycopg.Connection, room_id: int) -> dict | None:
+    with connection.cursor() as cur:
+        cur.execute(
+            f"""
+            WITH due AS (
+                SELECT ro.room_id, tr.tracker_link
+                FROM room_options ro JOIN tracked_rooms tr ON tr.id = ro.room_id
+                WHERE ro.room_id = %s AND {_AUTO_DUE}
+                FOR UPDATE OF ro SKIP LOCKED
+            )
+            UPDATE room_options ro SET request_cheesy = TRUE
+            FROM due WHERE ro.room_id = due.room_id
+            RETURNING ro.cheesy_tracker_id, due.tracker_link
+            """,
+            (room_id, intervals.CHEESY_READY_INTERVAL, intervals.CHEESY_STALE_INTERVAL),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    return {"room_id": room_id, "cheesy_tracker_id": row[0].strip(), "tracker_link": row[1]}
 
 
 def _claim_next_cheesy_request(connection: psycopg.Connection) -> dict | None:
@@ -57,11 +100,16 @@ def _set_write_timeouts(cur: psycopg.Cursor) -> None:
     cur.execute("SET LOCAL statement_timeout TO '5s'")
 
 
-def _clear_cheesy_request_flag(connection: psycopg.Connection, room_id: int) -> None:
+def _clear_cheesy_request_flag(connection: psycopg.Connection, room_id: int, *, failed: bool) -> None:
     with connection.transaction():
         with connection.cursor() as cur:
             _set_write_timeouts(cur)
-            cur.execute("UPDATE room_options SET request_cheesy = FALSE WHERE room_id = %s", (room_id,))
+            cur.execute(
+                """UPDATE room_options SET request_cheesy = FALSE,
+                       cheesy_retry_after = CASE WHEN %s THEN clock_timestamp() + %s ELSE cheesy_retry_after END
+                   WHERE room_id = %s AND request_cheesy = TRUE""",
+                (failed, intervals.CHEESY_FAILURE_PAUSE, room_id),
+            )
 
 
 def _request_cheesy_json(method: str, url: str, http_session: requests.Session, *, payload=None):
@@ -84,7 +132,7 @@ def _get_cheesy_tracker_payload(cheesy_tracker_id: str, http_session: requests.S
     payload = _request_cheesy_json(
         "GET", f"{CHEESY_TRACKER_BASE_URL}/tracker/{cheesy_tracker_id}", http_session,
     )
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not isinstance(payload.get("games"), list):
         raise RuntimeError("Unexpected CheesyTracker payload.")
     return payload
 
@@ -279,14 +327,16 @@ def _write_cheesy_claims(
                 updated_count = _apply_cheesy_claim_updates(connection, room_id, claim_updates)
                 with connection.cursor() as cur:
                     cur.execute(
-                        "UPDATE room_options SET request_cheesy = FALSE WHERE room_id = %s", (room_id,),
+                        """UPDATE room_options SET request_cheesy = FALSE,
+                               last_cheesy_sync_at = clock_timestamp(), cheesy_retry_after = NULL
+                           WHERE room_id = %s""", (room_id,),
                     )
             return created_users, updated_count
         except (psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable):
             if attempt + 1 >= WRITE_MAX_ATTEMPTS:
                 raise
             # Retry the cached payload, never repeat HTTP inside a transaction.
-            time.sleep(0.1 * (2 ** attempt))
+            time.sleep(intervals.CHEESY_WRITE_RETRY_BASE.total_seconds() * (2 ** attempt))
     return None
 
 
@@ -311,8 +361,12 @@ def _process_cheesy_claim_updates(connection: psycopg.Connection, http_session: 
     request_row = _claim_next_cheesy_request(connection)
     if not request_row:
         return 0
+    return _process_request(connection, http_session, metrics, request_row, "backend")
+
+
+def _process_request(connection, http_session, metrics, request_row: dict, source: str) -> int:
     room_id = request_row["room_id"]
-    measurement = metrics.start_job("cheesy_sync", room_id=room_id, trigger_source="backend")
+    measurement = metrics.start_job("cheesy_sync", room_id=room_id, trigger_source=source)
     status = "completed"
     error = None
     completed = False
@@ -336,7 +390,7 @@ def _process_cheesy_claim_updates(connection: psycopg.Connection, http_session: 
         if not completed:
             try:
                 with measurement.phase("clear_request_flag"):
-                    _clear_cheesy_request_flag(connection, room_id)
+                    _clear_cheesy_request_flag(connection, room_id, failed=status == "failed")
             except Exception as exc:
                 logger.exception("Could not clear Cheesy request for room_id=%s.", room_id)
                 status, error = "failed", exc
@@ -347,24 +401,36 @@ def _process_cheesy_claim_updates(connection: psycopg.Connection, http_session: 
     return 1
 
 
-def run_cheesy_loop(poll_interval: float = POLL_INTERVAL_SECONDS) -> None:
+def run_cheesy_loop(poll_interval: float = intervals.CHEESY_POLL_INTERVAL.total_seconds()) -> None:
     database_url = get_database_url(for_psycopg=True, project_root=PROJECT_ROOT)
+    automatic = not to_bool(load_config({"DEV": "false"}, PROJECT_ROOT)["DEV"])
     metrics = get_performance_metrics()
+    stop = worker_runtime.shutdown_event()
+
+    def consume(connection: psycopg.Connection) -> None:
+        planned: deque[int] = deque()
+        next_plan = next_send = 0.0
+        while not stop.is_set():
+            if _process_cheesy_claim_updates(connection, http_session, metrics) or stop.is_set():
+                continue
+            now = time.monotonic()
+            if automatic and now >= next_plan:
+                planned = _plan_automatic_syncs(connection)
+                next_plan = now + intervals.CHEESY_PLANNING_INTERVAL.total_seconds()
+            if planned and now >= next_send:
+                row = _claim_automatic_sync(connection, planned.popleft())
+                if row:
+                    _process_request(connection, http_session, metrics, row, "automatic")
+                    next_send = time.monotonic() + intervals.CHEESY_AUTO_GAP.total_seconds()
+                continue
+            delay = min(poll_interval, next_send - now) if planned else poll_interval
+            stop.wait(delay)
+
     with requests.Session() as http_session:
-        while True:
-            try:
-                # Autocommit keeps queue reads and HTTP outside transactions.
-                with psycopg.connect(database_url, autocommit=True, connect_timeout=5) as connection:
-                    while not _try_acquire_worker_lock(connection):
-                        time.sleep(poll_interval)
-                    logger.info("Cheesy helper acquired exclusive queue ownership.")
-                    while True:
-                        processed = _process_cheesy_claim_updates(connection, http_session, metrics)
-                        if not processed:
-                            time.sleep(poll_interval)
-            except psycopg.Error:
-                logger.exception("Cheesy helper database connection failed; reconnecting.")
-                time.sleep(RECONNECT_DELAY_SECONDS)
+        # Autocommit keeps queue reads and HTTP outside transactions.
+        worker_runtime.run_worker(
+            database_url, CHEESY_WORKER_LOCK_NAME, stop, consume, autocommit=True, wait_for_owner=True,
+        )
 
 
 def main() -> None:

@@ -9,6 +9,7 @@ import random
 import re
 import shutil
 import sys
+import threading
 import time
 import typing
 import zlib
@@ -24,7 +25,8 @@ MAINPATH = Path(__file__).resolve().parent.parent
 if str(MAINPATH) not in sys.path:
     sys.path.insert(0, str(MAINPATH))
 
-from database.room_tables import require_shared_storage
+from backend import worker_runtime
+from shared import sync_intervals as intervals
 from shared.config import get_database_url as get_shared_database_url
 from shared.atomic_files import atomic_write
 from shared.performance_metrics import get_performance_metrics
@@ -33,10 +35,8 @@ from shared.trackers import build_static_tracker_api_url as _build_static_tracke
 ROOM_EXTRACTED_DATA_DIR = MAINPATH / "room_extracted_data"
 DONE_DIR = ROOM_EXTRACTED_DATA_DIR / "done"
 FAILED_DIR = ROOM_EXTRACTED_DATA_DIR / "failed"
-POLL_INTERVAL_SECONDS = 2.0
+GENERATOR_WORKER_LOCK_NAME = "pasta:generator:worker"
 DEADLOCK_MAX_RETRIES = 3
-DEADLOCK_RETRY_BASE_SECONDS = 1.0
-DEADLOCK_RETRY_JITTER_SECONDS = 0.5
 MAX_ENTRY_TEXT_LENGTH = 150
 MAX_ARCHIPELAGO_UNPACKED_BYTES = 256 * 1024 * 1024
 _LOCATION_SET_PATTERN = re.compile(r"-?\d+")
@@ -267,7 +267,7 @@ def _set_room_status(
     generation_error: str | None = None,
     *,
     expected_status: str | None = None,
-) -> None:
+) -> bool:
     generation_error_clean = (generation_error or "").strip() or None
     if generation_error_clean and len(generation_error_clean) > 512:
         generation_error_clean = generation_error_clean[:512]
@@ -284,18 +284,72 @@ def _set_room_status(
             query += " AND room_status = %s"
             parameters += (expected_status,)
         cur.execute(query, parameters)
-        if status == "ready":
+        changed = cur.rowcount == 1
+        if status == "ready" and changed:
             cur.execute(
                 """
                 UPDATE room_options
-                SET next_auto_refresh_at = clock_timestamp() + INTERVAL '2 minutes',
+                SET next_auto_refresh_at = clock_timestamp() + %s,
                     auto_refresh_no_change_count = 0,
                     view_revision = view_revision + 1
                 WHERE room_id = %s
                 """,
-                (int(room_id),),
+                (intervals.REFRESH_AFTER_GENERATION, int(room_id)),
             )
     connection.commit()
+    return changed
+
+
+def _has_room_source(room_id: int) -> bool:
+    # A storage error must not be mistaken for an interrupted upload.
+    ROOM_EXTRACTED_DATA_DIR.stat()
+    for suffix in (".archipelago", ".json"):
+        try:
+            (ROOM_EXTRACTED_DATA_DIR / f"room_{room_id}{suffix}").stat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def _recover_interrupted_rooms(connection: psycopg.Connection) -> None:
+    """Only the exclusive generator calls this, between jobs on its own session."""
+    with connection.transaction():
+        candidates = connection.execute(
+            """
+            SELECT id, room_status FROM tracked_rooms
+            WHERE room_status = 'generating'
+               OR (room_status = 'new' AND created_at <= NOW() - %s)
+            FOR UPDATE SKIP LOCKED
+            """,
+            (intervals.GENERATOR_STALE_THRESHOLD,),
+        ).fetchall()
+        for room_id, status in candidates:
+            if status == "generating":
+                message = "Room generation was interrupted. Please upload the room file again."
+            else:
+                # Upload publication takes this same row lock.
+                if _has_room_source(room_id):
+                    continue
+                message = "Room upload was interrupted. Please upload the room file again."
+            connection.execute(
+                """
+                UPDATE tracked_rooms SET room_status = 'failed', generation_error = %s
+                WHERE id = %s AND room_status = %s
+                """,
+                (message, room_id, status),
+            )
+            logger.warning("Recovering interrupted room_id=%s from %s to failed.", room_id, status)
+
+
+def _lock_upload_for_publication(connection: psycopg.Connection, room_id: int) -> None:
+    # Decoding may outlive the session. Check the original connection and row
+    # again before replacing a prepared file or moving the raw upload.
+    if not connection.execute(
+        "SELECT id FROM tracked_rooms WHERE id = %s AND room_status = 'generating' FOR UPDATE",
+        (room_id,),
+    ).fetchone():
+        raise RuntimeError(f"Room {room_id} is no longer being generated.")
 
 
 def _claim_room_for_generation(
@@ -1177,7 +1231,10 @@ def _build_claimed_room(
                     location_entry_id_by_game_code,
                 )
             with measurement.phase("set_ready_status"):
-                _set_room_status(connection, room_id, "ready", generation_error=None)
+                if not _set_room_status(connection, room_id, "ready", generation_error=None, expected_status="generating"):
+                    logger.info("Room id=%s left generation before completion.", room_id)
+                    measurement.finish("cancelled")
+                    return
             logger.info(
                 "Wrote %s rows to room_items for room_id=%s from room_%s.json. "
                 "Status set to 'ready'.",
@@ -1205,14 +1262,15 @@ def _build_claimed_room(
                     room_id,
                     "failed",
                     generation_error=_format_generation_error(exc),
+                    expected_status="generating",
                 )
                 measurement.finish("failed", exc)
                 return
 
             retry_number = attempt + 1
             retry_delay = (
-                DEADLOCK_RETRY_BASE_SECONDS * (2 ** attempt)
-                + random.uniform(0.0, DEADLOCK_RETRY_JITTER_SECONDS)
+                intervals.GENERATOR_DEADLOCK_BASE.total_seconds() * (2 ** attempt)
+                + random.uniform(0.0, intervals.GENERATOR_DEADLOCK_JITTER.total_seconds())
             )
             logger.warning(
                 "Room generation deadlocked for room_id=%s. Retrying %s/%s in %.2fs.",
@@ -1231,6 +1289,7 @@ def _build_claimed_room(
                 room_id,
                 "failed",
                 generation_error=exc.user_message,
+                expected_status="generating",
             )
             measurement.finish("failed", exc)
             return
@@ -1242,6 +1301,7 @@ def _build_claimed_room(
                 room_id,
                 "failed",
                 generation_error=_format_generation_error(exc),
+                expected_status="generating",
             )
             measurement.finish("failed", exc)
             return
@@ -1250,9 +1310,10 @@ def _build_claimed_room(
 def _process_pending_generated_rooms(
     connection: psycopg.Connection,
     http_session: requests.Session,
+    stop: threading.Event,
 ) -> int:
     processed = 0
-    while True:
+    while not stop.is_set():
         room_id = _claim_next_generated_room(connection)
         if room_id is None:
             break
@@ -1285,13 +1346,16 @@ def process_room_file(
         with measurement.phase("write_room_json"):
             with atomic_write(json_target) as f:
                 json.dump(data, f, indent=4, default=str)
+                _lock_upload_for_publication(connection, room_id)
         with measurement.phase("move_upload"):
             _move_to_directory(archipelago_file, DONE_DIR)
+        connection.commit()
         print(f"[OK] {archipelago_file.name} -> {json_target.name}, moved to done/")
         measurement.finish("completed")
     except Exception as exc:
         connection.rollback()
         try:
+            _lock_upload_for_publication(connection, room_id)
             _move_to_directory(archipelago_file, FAILED_DIR)
         except OSError:
             logger.exception("Could not archive failed upload for room_id=%s", room_id)
@@ -1311,34 +1375,42 @@ def process_room_file(
     _build_claimed_room(connection, http_session, room_id)
     return True
 
-def run_forever() -> None:
-    _ensure_directories()
-    print(f"Watching {ROOM_EXTRACTED_DATA_DIR} for *.archipelago files...")
-    database_url = get_database_url()
-    with requests.Session() as http_session:
-        with psycopg.connect(database_url) as connection:
-            require_shared_storage(connection.execute)
-            connection.commit()
-            while True:
-                processed_any = False
-                room_files = sorted(ROOM_EXTRACTED_DATA_DIR.glob("*.archipelago"))
-                for room_file in room_files:
-                    try:
-                        if process_room_file(connection, http_session, room_file):
-                            processed_any = True
-                    except Exception as exc:
-                        connection.rollback()
-                        print(f"[FAILED] {room_file.name}: {exc}")
 
+def run_forever() -> None:
+    stop = worker_runtime.shutdown_event()
+    _ensure_directories()
+    database_url = get_database_url()
+
+    def consume(connection: psycopg.Connection) -> None:
+        next_recovery = 0.0
+        while not stop.is_set():
+            if time.monotonic() >= next_recovery:
+                _recover_interrupted_rooms(connection)
+                next_recovery = time.monotonic() + intervals.GENERATOR_RECOVERY_INTERVAL.total_seconds()
+            processed_any = False
+            for room_file in sorted(ROOM_EXTRACTED_DATA_DIR.glob("*.archipelago")):
+                if stop.is_set():
+                    return
                 try:
-                    if _process_pending_generated_rooms(connection, http_session):
+                    if process_room_file(connection, http_session, room_file):
                         processed_any = True
                 except Exception:
                     connection.rollback()
-                    logger.exception("Failed while processing pending generated room JSON files.")
+                    logger.exception("Failed to process upload %s.", room_file.name)
 
-                if not processed_any:
-                    time.sleep(POLL_INTERVAL_SECONDS)
+            try:
+                if _process_pending_generated_rooms(connection, http_session, stop):
+                    processed_any = True
+            except Exception:
+                connection.rollback()
+                logger.exception("Failed while processing pending generated room JSON files.")
+
+            if not processed_any:
+                stop.wait(intervals.GENERATOR_POLL_INTERVAL.total_seconds())
+
+    with requests.Session() as http_session:
+        worker_runtime.run_worker(database_url, GENERATOR_WORKER_LOCK_NAME, stop, consume, wait_for_owner=True)
+
 
 if __name__ == "__main__":
     logging.basicConfig(

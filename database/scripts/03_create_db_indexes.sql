@@ -57,6 +57,10 @@ CREATE INDEX IF NOT EXISTS idx_room_options_pending_cheesy
 ON public.room_options (last_update ASC)
 WHERE request_cheesy = TRUE;
 
+CREATE INDEX IF NOT EXISTS idx_room_options_cheesy_schedule
+ON public.room_options (last_cheesy_sync_at ASC NULLS FIRST, room_id)
+WHERE request_cheesy = FALSE AND cheesy_tracker_id ~ '[^[:space:]]';
+
 CREATE INDEX IF NOT EXISTS idx_room_options_next_auto_refresh
 ON public.room_options (next_auto_refresh_at ASC, room_id ASC)
 WHERE request_update = FALSE AND next_auto_refresh_at IS NOT NULL;

@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS public.room_options (
     release_requested_by_discord_id VARCHAR(64),
     room_port INTEGER,
     tracker_uid TEXT NOT NULL,
-    cheesy_tracker_id TEXT
+    cheesy_tracker_id TEXT,
+    last_cheesy_sync_at TIMESTAMPTZ,
+    cheesy_retry_after TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS public.fact_datapackages (

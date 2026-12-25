@@ -5,7 +5,7 @@ from typing import Any
 
 import websockets
 
-from shared.archipelago_protocol import build_connect_payload
+from shared.archipelago_protocol import build_connect_payload, matches_player_count
 
 
 RELEASE_TIMEOUT_SECONDS = 30
@@ -16,6 +16,10 @@ class ArchiClientError(RuntimeError):
 
 
 class ArchipelagoProtocolError(ArchiClientError):
+    pass
+
+
+class RoomSizeMismatchError(ArchipelagoProtocolError):
     pass
 
 
@@ -36,9 +40,12 @@ class ArchipelagoClientSession:
         self,
         server_url: str,
         room_password: str | None = None,
+        *,
+        expected_player_count: int,
     ) -> None:
         self.server_url = server_url
         self.room_password = room_password
+        self.expected_player_count = expected_player_count
 
     async def send_location_checks(
         self,
@@ -102,6 +109,8 @@ class ArchipelagoClientSession:
                     if cmd != "Connected":
                         continue
 
+                    if not matches_player_count(packet, self.expected_player_count):
+                        raise RoomSizeMismatchError("Could not verify the room's player count.")
                     await ws.send(json.dumps([{"cmd": "LocationChecks", "locations": locations}]))
                     return
         raise ArchiClientError("Client exited before LocationChecks release flow completed.")

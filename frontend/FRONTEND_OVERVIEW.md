@@ -129,9 +129,12 @@ selection bounds and format text; the route owns authorization and loading.
 
 Release settings contain the room port/password and creator-only policy. The
 policy is enforced on the server. A permitted release verifies the AP connection
-before queuing eligible rows. Row requests and the room-level pending signal
-commit together; empty selections do not set a pending signal. The backend sends
-location checks and obtains confirmation through tracker refresh.
+and player count before queuing eligible rows. Row requests and the room-level
+pending signal commit together. Empty selections leave the signal unchanged.
+The backend
+verifies the player count on each connection before sending location checks.
+Both refresh modes can confirm checks. Only a successful automatic refresh
+reopens unconfirmed releases for reported slots.
 
 The connection probe and backend sender share pure Connect payload/tag formatting
 from `shared/archipelago_protocol.py`, using the `pasta_` client-tag prefix.
@@ -150,12 +153,15 @@ Shared static initializers own focused controls: `room_filter_controls.js`
 manages finder selection, local slot search, quick apply and dirty-state feedback;
 `room_summary_warning.js` manages narrow-screen warning dismissal with the
 `pasta.summaryWarningDismissedUntil` local-storage deadline; and
-`cheesy_claim_sync.js` manages synchronization forms and status polling. Each
+`cheesy_claim_sync.js` manages the shared sync button and last-success display
+on Claim Slots, Manage Admins, Manage Claims and Roundup. Opening an admin
+section can request a background sync for a linked room. The control refreshes
+only the affected list or roundup output. Each
 initializer binds its rendered component once. Templates retain their specific
 markup and dialogs, and the live controller owns fragment/request handling.
 
 Refresh and Cheesy actions use POST requests with CSRF protection. Pending states
-are polled until completion. Claim-page and manage-page Cheesy routes keep their
+are polled while work is pending, with a two-minute limit for Cheesy. Claim-page and manage-page Cheesy routes keep their
 own access rules. Shared browser time/refresh initialization runs from the base
 template. The core reference defines endpoint-specific permissions.
 

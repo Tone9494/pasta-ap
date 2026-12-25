@@ -128,13 +128,13 @@ def format_roundup_text(
                 slotnames_by_user.setdefault(discord_id, []).append(slotname)
             else:
                 count_text = f"({open_check_counts.get(slotname, 0)}) " if show_slot_check_counts else ""
-                slot_lines.append(f"{slotname}, {count_text}<@{discord_id}>")
+                slot_lines.append(f"{slotname} {count_text}<@{discord_id}>")
         for discord_id, slotnames in slotnames_by_user.items():
             open_checks = sum(open_check_counts.get(slotname, 0) for slotname in slotnames)
             count_text = f"({open_checks}) " if show_slot_check_counts else ""
-            slot_lines.append(f"{', '.join(slotnames)}, {count_text}<@{discord_id}>")
+            slot_lines.append(f"{', '.join(slotnames)} {count_text}<@{discord_id}>")
         slot_lines.extend(
-            f"{slotname}, ({open_check_counts.get(slotname, 0)})" if show_slot_check_counts else slotname
+            f"{slotname} ({open_check_counts.get(slotname, 0)})" if show_slot_check_counts else slotname
             for slotname in unclaimed_slotnames
         )
         slot_block = "\n".join(slot_lines) if slot_lines else "None"

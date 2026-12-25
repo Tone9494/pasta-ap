@@ -114,7 +114,13 @@ to 0 through 5. A partial deadline index covers non-manual rows with a deadline.
 Scheduling behavior is defined in
 [Backend scheduling](../backend/BACKEND_OVERVIEW.md#worker-and-refresh-scheduling).
 
-`request_update` and `request_cheesy` signal synchronization work.
+`request_update` and `request_cheesy` signal independent synchronization work.
+`last_cheesy_sync_at` stores the last successful Cheesy synchronization and
+`cheesy_retry_after` stores a failure retry deadline. Both are nullable
+TIMESTAMPTZ columns. The partial `idx_room_options_cheesy_schedule` index
+orders linked, non-pending rooms by last success (unknown first) and room ID.
+See [Cheesy scheduling](../backend/BACKEND_OVERVIEW.md#cheesy-claim-synchronization).
+
 `release_requested_by_discord_id` signals pending releases and identifies the
 requesting admin. Options also hold tracker IDs, collected totals, passwords,
 port, release permissions and presentation settings.

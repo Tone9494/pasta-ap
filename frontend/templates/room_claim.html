@@ -3,6 +3,7 @@
 {% block title %}Claim Slots | PASTA{% endblock %}
 
 {% block content %}
+  {% from "cheesy_sync.html" import cheesy_sync with context %}
   <section class="card" style="max-width:1100px;margin:0 auto;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
       <div>
@@ -19,23 +20,10 @@
     <div style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;">
         <h3 style="margin:0;color:#e2e8f0;">My Slots</h3>
-        <form
-          id="sync-cheesy-claims-form"
-          method="post"
-          action="{{ url_for('room_claim_sync_cheesy', room_seed=room.seed) }}"
-          data-status-url="{{ url_for('room_claim_cheesy_sync_status', room_seed=room.seed) }}"
-          style="margin:0;"
-        >
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button
-            id="sync-cheesy-claims-button"
-            type="submit"
-            class="btn nav"
-            style="border-color:#facc15;background:#ca8a04;color:#111827;"
-          ><span class="sync-cheesy-label">Sync Cheesy Claims</span><span class="refresh-spinner" aria-hidden="true"></span></button>
-        </form>
+        {{ cheesy_sync(room, "claim") }}
       </div>
 
+      <div data-cheesy-results>
       {% if own_slots %}
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px;">
           {% for slot in own_slots %}
@@ -80,11 +68,7 @@
           <p style="margin:0;color:#94a3b8;">No other slots available.</p>
         {% endif %}
       </div>
+      </div>
     </div>
-
-    <script src="{{ url_for('static', filename='cheesy_claim_sync.js') }}"></script>
-    <script>
-      window.initializeCheesyClaimSync(document.getElementById("sync-cheesy-claims-form"));
-    </script>
   </section>
 {% endblock %}

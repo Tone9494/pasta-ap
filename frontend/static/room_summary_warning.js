@@ -11,21 +11,6 @@
     const dismissMs = 7 * 24 * 60 * 60 * 1000;
     let wasNarrow = narrowQuery.matches;
 
-    function migrateDismissedUntil() {
-      try {
-        const previousStorageKey = "spheretracker.summaryWarningDismissedUntil";
-        if (window.localStorage.getItem(storageKey) === null) {
-          const dismissedUntil = window.localStorage.getItem(previousStorageKey);
-          if (dismissedUntil !== null) {
-            window.localStorage.setItem(storageKey, dismissedUntil);
-          }
-        }
-        window.localStorage.removeItem(previousStorageKey);
-      } catch (error) {
-        return;
-      }
-    }
-
     function getDismissedUntil() {
       try {
         return Number(window.localStorage.getItem(storageKey) || "0");
@@ -72,7 +57,6 @@
       syncWarningVisibility();
     }
 
-    migrateDismissedUntil();
     syncWarningVisibility();
     if (typeof narrowQuery.addEventListener === "function") {
       narrowQuery.addEventListener("change", handleViewportChange);

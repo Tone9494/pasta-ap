@@ -2,6 +2,8 @@ import logging
 
 from sqlalchemy import text
 
+from shared import sync_intervals as intervals
+
 from features.core import checks, performance
 from database.db import session_scope
 
@@ -103,50 +105,55 @@ def request_location_sync(room_id: int, tracker_link: str) -> bool:
 def request_cheesy_claim_sync(room_id: int, tracker_link: str) -> bool:
     if int(room_id) < 1 or not tracker_link:
         return False
-
     tracker_uid = checks.extract_tracker_uid(tracker_link)
     if not tracker_uid:
-        logger.warning("Could not extract tracker UID from link=%s", tracker_link)
+        logger.warning("Could not extract tracker UID for room_id=%s", room_id)
         return False
 
     query = text(
         """
         INSERT INTO room_options (tracker_uid, room_id, request_cheesy)
-        VALUES (
-            :tracker_uid,
-            :room_id,
-            TRUE
-        )
+        SELECT :tracker_uid, id, TRUE FROM tracked_rooms
+        WHERE id = :room_id AND room_status IN ('ready', 'stale')
         ON CONFLICT (room_id) DO UPDATE
-            SET tracker_uid = EXCLUDED.tracker_uid,
-                request_cheesy = TRUE
+            SET tracker_uid = EXCLUDED.tracker_uid, request_cheesy = TRUE
+            WHERE room_options.request_cheesy = FALSE
         """
     )
-
-    with session_scope() as db_session:
-        try:
-            db_session.execute(
-                query,
-                {
-                    "tracker_uid": tracker_uid,
-                    "room_id": int(room_id),
-                },
-            )
-            performance.record_job_requested(
-                room_id=int(room_id),
-                job_type="cheesy_sync",
-                trigger_source="manual",
-            )
-        except Exception:
-            logger.warning(
-                "Could not set Cheesy claim request_cheesy flag for room_id=%s tracker_uid=%s",
-                room_id,
-                tracker_uid,
-                exc_info=True,
-            )
-            return False
-
+    try:
+        with session_scope() as db_session:
+            result = db_session.execute(query, {"tracker_uid": tracker_uid, "room_id": int(room_id)})
+            if result.rowcount == 0:
+                # Joining an existing request is also a successful submission.
+                return bool(db_session.execute(text(
+                    "SELECT request_cheesy FROM room_options WHERE room_id = :room_id"
+                ), {"room_id": int(room_id)}).scalar())
+            performance.record_job_requested(room_id=int(room_id), job_type="cheesy_sync", trigger_source="manual")
+    except Exception:
+        logger.warning("Could not request Cheesy sync for room_id=%s", room_id, exc_info=True)
+        return False
     return True
+
+
+def request_cheesy_on_admin_open(room_id: int) -> bool:
+    # Eligibility and enqueueing are one conditional write across all web workers.
+    query = text(
+        """
+        UPDATE room_options ro SET request_cheesy = TRUE
+        FROM tracked_rooms tr
+        WHERE ro.room_id = :room_id AND tr.id = ro.room_id
+          AND tr.room_status IN ('ready', 'stale') AND ro.request_cheesy = FALSE
+          AND ro.cheesy_tracker_id ~ '[^[:space:]]'
+          AND (ro.cheesy_retry_after IS NULL OR ro.cheesy_retry_after <= NOW())
+          AND (ro.last_cheesy_sync_at IS NULL OR ro.last_cheesy_sync_at <= NOW() - :interval)
+        """
+    )
+    with session_scope() as db_session:
+        result = db_session.execute(query, {"room_id": int(room_id), "interval": intervals.CHEESY_ADMIN_INTERVAL})
+        if result.rowcount != 1:
+            return False
+        performance.record_job_requested(room_id=int(room_id), job_type="cheesy_sync", trigger_source="admin_open")
+        return True
 
 
 def get_room_update_state(room_id: int) -> dict[str, object]:
@@ -183,7 +190,8 @@ def get_room_cheesy_sync_state(room_id: int) -> dict[str, object]:
 
     query = text(
         """
-        SELECT request_cheesy
+        SELECT request_cheesy, last_cheesy_sync_at, cheesy_retry_after IS NOT NULL AS failed,
+               cheesy_tracker_id ~ '[^[:space:]]' AS linked
         FROM room_options
         WHERE room_id = :room_id
         """
@@ -193,7 +201,13 @@ def get_room_cheesy_sync_state(room_id: int) -> dict[str, object]:
             row = db_session.execute(query, {"room_id": int(room_id)}).mappings().first()
         except Exception:
             logger.warning("Could not load Cheesy sync state for room_id=%s", room_id, exc_info=True)
-            return {"request_pending": False}
+            return {"request_pending": False, "read_ok": False}
     if not row:
         return {"request_pending": False}
-    return {"request_pending": bool(row.get("request_cheesy"))}
+    last_sync = row.get("last_cheesy_sync_at")
+    return {
+        "request_pending": bool(row.get("request_cheesy")),
+        "last_sync": last_sync.isoformat() if last_sync else None,
+        "failed": bool(row.get("failed")),
+        "linked": bool(row.get("linked")),
+    }

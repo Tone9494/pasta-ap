@@ -112,7 +112,9 @@
       <p>
         Claiming a slot also follows the room. The room must have a name before slots can
         be claimed. If you already claimed your slots on CheesyTracker, use
-        <strong>Sync Cheesy Claims</strong> to import matching claims.
+        <strong>Sync Cheesy Claims</strong> to import matching claims. The first manual
+        sync can link the room to Cheesy. The time below the button shows the last
+        successful sync. Hover over it for the exact time.
       </p>
 
       <h3>Understand the room views</h3>
@@ -267,7 +269,16 @@
         In <strong>Manage Claims</strong>, use <strong>X</strong> beside a slot to remove its
         claim, or beside a user's group to remove that user's claims for this room. Use
         <strong>Sync Cheesy Claims</strong> to import matching CheesyTracker claims;
-        synchronization can update slot ownership.
+        this button is also available in <strong>Manage Admins</strong> and
+        <strong>Roundup</strong>. Valid Cheesy assignments replace local claims
+        and can restore claims deleted here. Unclaimed slots on Cheesy leave
+        local claims unchanged.
+      </p>
+      <p>
+        Linked rooms sync every six hours while active and every 24 hours while
+        inactive. Opening a room management page can request a sync after 15
+        minutes. Automatic attempts pause for 30 minutes after a failure.
+        You can retry manually at any time.
       </p>
 
       <h3>Review marked locations</h3>

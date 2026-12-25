@@ -443,7 +443,8 @@ then username, then Discord ID. Lists use deterministic name ordering.
 
 `room_roundup.format_roundup_text` formats No Pings, Group Pings, per-slot and
 grouped-per-user output without database or Flask access.
-The default is grouped slot output. The optional Show amount of Checks in Slots
+The default is grouped slot output. In per-slot and grouped slot lines, commas
+separate slot names only. The optional Show amount of Checks in Slots
 setting adds per-slot counts, or their sum for a grouped user line. Unclaimed
 slots remain separate lines.
 
@@ -465,8 +466,9 @@ an existing row using `read_ok` and `has_row`, and supplies `request_pending`,
 `last_update` and the view revision. After a successful missing-row read, the
 application may call `ensure_room_update_row`, whose conflict-safe insert leaves
 existing rows unchanged, then read again. A failed read does not trigger repair.
-Cheesy status returns `request_pending=False` for a missing row or a handled
-read failure.
+Cheesy status reports the pending flag, last successful timestamp, whether
+the latest attempt failed and whether a tracker is linked. An unavailable
+status read returns HTTP 503. A missing options row has no pending request.
 
 Cheesy request/status routes under `/room/<seed>/claim/` allow any signed-in
 user with the seed, including for private rooms. POSTs require CSRF. The
@@ -479,12 +481,26 @@ followed manually through a direct room link; private rooms retain admin-only
 access. Existing follows and admin roles are preserved. Multiple requests during
 a run may coalesce.
 
-`cheesy_claim_sync.js` initializes each rendered claim-sync form once, using its
-action, status URL and CSRF input. It disables the button and shows a spinner
-while polling immediately and every 1.5 seconds after submission. A successful
-status with no pending request stops polling and reloads the page. Status or
-transport failures preserve the polling state. Claim and manage templates share
-this browser control and retain their own server-side permission rules.
+The shared `cheesy_sync.html` control appears on Claim Slots, Manage Admins,
+Manage Claims and Roundup. Its manual POST can create the first tracker.
+The timestamp below the button updates locally every minute. Hovering shows
+the exact local time. An unknown timestamp on a linked room is distinct from
+a room that has never synced. A failure leaves the last success visible.
+
+On General, Admins, Claims, Roundup and Release, the browser submits a
+CSRF-protected POST to the admin status endpoint on page initialization.
+A single conditional database update requests work only for linked, active
+rooms outside the 15-minute success interval and 30-minute failure pause.
+The admin opening check uses `CHEESY_ADMIN_INTERVAL` from
+[`shared/sync_intervals.py`](../../../shared/sync_intervals.py) and remains
+enabled in DEV. The Claim Slots page only
+reads status on opening. General and Release have no manual sync control.
+
+`cheesy_claim_sync.js` disables the button during synchronization and polls
+pending work at 1.5-second intervals for up to two minutes. Manual retries
+remain available after errors. On success it fetches the current page and
+replaces only the slot or follower list. Roundup submits its current controls
+and replaces just the output text. No full-page reload is needed.
 
 ## Releases
 
@@ -500,7 +516,11 @@ Release actions save settings, verify the connection and then request work.
 The probe selects an eligible claimable slot, preferring one owned by the
 requesting admin, and connects to `wss://<allowlisted-tracker-host>:<port>` using
 the slot name, game, room password and a normalized requester tag. It sends
-`Connect` only. A Connected packet returns `ok`; refusal or a timeout/closure
+`Connect` only. On `Connected`, the probe compares the number of claimable
+slots in this room with the player count in `slot_info`. Player slots (type 1)
+count even when offline. Spectators and ItemLink groups are excluded. Only
+`ok` permits queueing. A mismatch or unverifiable count returns
+`room_size_mismatch`. Refusal or a timeout/closure
 after opening returns `password_invalid`; opening/network failures return
 `room_unreachable`. Socket opening allows 15 seconds, each of up to three
 receives 6 seconds, ping 20 seconds and closing 10 seconds.
@@ -519,15 +539,19 @@ Requests publish the per-check work, the requesting admin's room-level pending
 signal and the view revision together. Missing options or a failed signal write
 roll back the check changes. Empty selections create no new signal.
 
-The backend sends `LocationChecks`, moves successfully delivered checks to
-`Release`, and preserves Bugged on failed delivery while returning failed
-Fillers to Open. Only checks selected for that attempt are finalized; requests
-added during delivery remain pending. Network communication holds no database
+The backend verifies the player count again on each connection before sending
+`LocationChecks`. If verification fails, it stops the remaining groups.
+Successful sends move checks to `Release`. Failed sends preserve `Bugged` and
+return `Filler` checks to `Open`. Only checks selected for that attempt are
+finalized. Requests added during delivery remain pending. Network communication holds no database
 transaction or options-row lock. Each slot attempt has a fixed 30-second timeout
 with separately bounded socket cleanup. Tracker confirmation then moves checks
-to Checked. At least one successful slot delivery schedules a tracker follow-up
-after one minute with
-interval stage 0; room status and a waiting manual refresh are preserved.
+to `Checked`. At least one successful slot delivery schedules an automatic
+refresh four minutes later at stage 0 and preserves room status and any waiting
+manual refresh. A manual refresh can reschedule the deadline and leaves
+unconfirmed checks in `Release`. A successful automatic refresh reopens
+unconfirmed checks for reported slots, even when the total is unchanged.
+Reopening a check does not request another release.
 
 ## Live updates
 

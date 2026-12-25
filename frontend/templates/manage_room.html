@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Manage Room | PASTA{% endblock %}
 {% block content %}
+  {% from "cheesy_sync.html" import cheesy_sync with context %}
   <style>
     @keyframes save-pulse {
       0%,
@@ -68,6 +69,9 @@
       >Release</a>
     </div>
 
+    {% if manage_section in ("general", "release") %}
+      {{ cheesy_sync(room, manage_section, visible=false) }}
+    {% endif %}
     {% if manage_section == "general" %}
     <form
       id="room-settings-form"
@@ -469,8 +473,9 @@
     >
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <h3 style="margin:0;color:#e2e8f0;font-size:1.1rem;">Room Admins</h3>
+        {{ cheesy_sync(room, manage_section) }}
       </div>
-      <div style="margin-top:10px;border:1px solid #334155;border-radius:10px;overflow:hidden;">
+      <div data-cheesy-results style="margin-top:10px;border:1px solid #334155;border-radius:10px;overflow:hidden;">
         {% for member in room_admin_followers %}
         <div style="display:grid;grid-template-columns:minmax(160px, 1fr) 110px auto;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid #1e293b;">
           <div style="color:#e2e8f0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;">{{ member.display_name }}</div>
@@ -504,26 +509,9 @@
     <div style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
         <h3 style="margin:0;">Delete User Claims</h3>
-        <form
-          id="sync-cheesy-claims-form"
-          method="post"
-          action="{{ url_for('manage_room_claims_sync_cheesy', room_seed=room.seed) }}"
-          data-status-url="{{ url_for('manage_room_claims_cheesy_sync_status', room_seed=room.seed) }}"
-          style="margin:0;"
-        >
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button
-            id="sync-cheesy-claims-button"
-            type="submit"
-            class="btn nav"
-            style="border-color:#facc15;background:#ca8a04;color:#111827;"
-          ><span class="sync-cheesy-label">Sync Cheesy Claims</span><span class="refresh-spinner" aria-hidden="true"></span></button>
-        </form>
+        {{ cheesy_sync(room, manage_section) }}
       </div>
-      <script src="{{ url_for('static', filename='cheesy_claim_sync.js') }}"></script>
-      <script>
-        window.initializeCheesyClaimSync(document.getElementById("sync-cheesy-claims-form"));
-      </script>
+      <div data-cheesy-results>
       {% if own_claims_for_room %}
       <p style="margin:0 0 8px;color:#93c5fd;font-weight:700;">Your claims</p>
       {% endif %}
@@ -611,10 +599,14 @@
           </tbody>
         </table>
       </div>
+      </div>
     </div>
     {% elif manage_section == "roundup" %}
     <div style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
-      <h3 style="margin:0 0 8px;color:#e2e8f0;">Roundup for {{ selected_room_name }}</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h3 style="margin:0;color:#e2e8f0;">Roundup for {{ selected_room_name }}</h3>
+        {{ cheesy_sync(room, manage_section) }}
+      </div>
       <form method="post" action="{{ url_for('manage_room_roundup', room_seed=room.seed) }}" style="margin:0;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <p style="margin:6px 0 0;">The current sphere in the selected room is {{ current_sphere_text }}.</p>

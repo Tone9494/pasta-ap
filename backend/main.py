@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import logging
 import subprocess
@@ -22,10 +22,9 @@ PROJECT_ROOT = BASE_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import archi_client
+from backend import archi_client, worker_runtime
 
-from database.room_tables import require_shared_storage
-
+from shared import sync_intervals as intervals
 from shared.config import get_database_url as get_shared_database_url
 from shared.config import load_config, to_bool
 from shared.performance_metrics import JobMeasurement, get_performance_metrics
@@ -36,16 +35,10 @@ from shared.trackers import build_tracker_api_url as _build_tracker_api_url_from
 logger = logging.getLogger("backend.main")
 PERFORMANCE_METRICS = get_performance_metrics()
 ROOM_DATA_GENERATOR_SCRIPT = BASE_DIR / "Generate_Room_Data.py"
-ROOM_DATA_GENERATOR_STOP_TIMEOUT_SECONDS = 10
+HELPER_STOP_TIMEOUT_SECONDS = 10
 CHEESY_SYNC_SCRIPT = BASE_DIR / "cheesy_sync.py"
-CHEESY_RESTART_DELAY_SECONDS = 5
-CLEANUP_RETRY_DELAY_SECONDS = 60
-AUTO_REFRESH_PLANNING_INTERVAL_SECONDS = 60.0
-AUTO_REFRESH_RETRY_DELAY_SECONDS = 300
-AUTO_REFRESH_INTERVAL_SECONDS = (240, 240, 480, 960, 1800)
-AUTO_REFRESH_DAILY_INTERVAL_SECONDS = 86400
+MAIN_WORKER_LOCK_NAME = "pasta:main:worker"
 AUTO_REFRESH_DAILY_STAGE = 5
-RELEASE_RETRY_DELAY_SECONDS = 60
 
 
 class ReleaseRequestError(RuntimeError):
@@ -76,6 +69,7 @@ class ApiRequestError(RuntimeError):
 
 
 class _ReleaseRequest(TypedDict):
+    player_count: int
     requested_by: str
     room_port: int | None
     room_password: str
@@ -98,103 +92,61 @@ class _ReleaseRow(TypedDict):
     location_code: int
 
 
-class _RoomDataGeneratorRunner:
-    def __init__(self, script: Path = ROOM_DATA_GENERATOR_SCRIPT, name: str = "room data generator") -> None:
+class _HelperRunner:
+    """One thread owns the child, including termination and reaping."""
+
+    def __init__(self, script: Path, stop: threading.Event) -> None:
         self._script = script
-        self._name = name
-        self._stop_event = threading.Event()
-        self._process: subprocess.Popen | None = None
-        self._lock = threading.Lock()
-        self._thread = threading.Thread(
-            target=self._thread_main,
-            name=f"{script.stem}-runner",
-            daemon=True,
-        )
+        self._stop = stop
+        self._thread = threading.Thread(target=self._thread_main, name=f"{script.stem}-runner")
 
     def start(self) -> None:
-        if not self._script.exists():
-            logger.warning(
-                "Helper %s script not found at %s.",
-                self._name, self._script,
-            )
-            return
         self._thread.start()
 
-    def stop(self) -> None:
-        self._stop_event.set()
-        self._terminate_process_if_running()
+    def join(self) -> None:
         if self._thread.is_alive():
-            self._thread.join(timeout=ROOM_DATA_GENERATOR_STOP_TIMEOUT_SECONDS + 2)
+            self._thread.join()
 
-    def _set_process(self, process: subprocess.Popen | None) -> None:
-        with self._lock:
-            self._process = process
-
-    def _get_process(self) -> subprocess.Popen | None:
-        with self._lock:
-            return self._process
-
-    def _terminate_process_if_running(self) -> None:
-        process = self._get_process()
-        if process is None:
-            return
-        if process.poll() is not None:
-            self._set_process(None)
-            return
-        process.terminate()
-        try:
-            process.wait(timeout=ROOM_DATA_GENERATOR_STOP_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                "Helper %s did not stop within %ss; killing process.",
-                self._name, ROOM_DATA_GENERATOR_STOP_TIMEOUT_SECONDS,
-            )
-            process.kill()
-            process.wait(timeout=5)
-        finally:
-            self._set_process(None)
+    def _run_once(self) -> int:
+        with subprocess.Popen(
+            [sys.executable, str(self._script), "--supervised"],
+            cwd=str(self._script.parent),
+            stdin=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as process:
+            logger.info("Started %s pid=%s.", self._script.name, process.pid)
+            while process.poll() is None and not self._stop.wait(intervals.HELPER_MONITOR_INTERVAL.total_seconds()):
+                pass
+            if process.poll() is None:
+                process.stdin.close()
+                try:
+                    process.wait(timeout=HELPER_STOP_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    logger.warning("Stopping unresponsive %s pid=%s.", self._script.name, process.pid)
+                    process.kill()
+            return process.wait()
 
     def _thread_main(self) -> None:
-        try:
-            command = [sys.executable, str(self._script)]
-            process = subprocess.Popen(
-                command,
-                cwd=str(self._script.parent),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        failures = 0
+        while not self._stop.is_set():
+            started = time.monotonic()
+            try:
+                code = self._run_once()
+            except OSError:
+                logger.exception("Could not start or supervise %s.", self._script.name)
+                code = None
+            if self._stop.is_set():
+                return
+            if time.monotonic() - started >= intervals.HELPER_RESTART_RESET.total_seconds():
+                failures = 0
+            delays = intervals.HELPER_RESTART_DELAYS
+            delay = delays[min(failures, len(delays) - 1)].total_seconds()
+            failures += 1
+            logger.error(
+                "%s exited unexpectedly (code=%s, consecutive failures=%d). Restarting in %ds.",
+                self._script.name, code, failures, delay,
             )
-            self._set_process(process)
-            logger.info(
-                "Started %s process pid=%s via %s using python=%s",
-                self._name, process.pid,
-                self._script,
-                sys.executable,
-            )
-            while not self._stop_event.is_set():
-                return_code = process.poll()
-                if return_code is not None:
-                    logger.error(
-                        "Helper %s exited unexpectedly with code=%s.",
-                        self._name, return_code,
-                    )
-                    self._set_process(None)
-                    return
-                self._stop_event.wait(1)
-            self._terminate_process_if_running()
-        except Exception:
-            logger.exception("Failed to start/manage helper %s.", self._name)
-            self._terminate_process_if_running()
-
-
-class _CheesySyncRunner(_RoomDataGeneratorRunner):
-    def __init__(self) -> None:
-        super().__init__(CHEESY_SYNC_SCRIPT, "Cheesy sync")
-
-    def _thread_main(self) -> None:
-        while not self._stop_event.is_set():
-            super()._thread_main()
-            if self._stop_event.wait(CHEESY_RESTART_DELAY_SECONDS):
-                break
-            logger.info("Restarting Cheesy helper.")
+            self._stop.wait(delay)
 
 
 def _room_master_table_identifier(room_id: int) -> sql.Identifier:
@@ -332,7 +284,7 @@ def _extract_checked_location_pairs_from_tracker_payload(
         if not isinstance(entry, dict):
             continue
         raw_player = entry.get("player")
-        raw_locations = entry.get("locations") or []
+        raw_locations = entry.get("locations")
         if raw_player is None or not isinstance(raw_locations, list):
             continue
         try:
@@ -363,7 +315,7 @@ def _extract_collected_location_counts_from_tracker_payload(tracker_payload: dic
         if not isinstance(entry, dict):
             continue
         raw_player = entry.get("player")
-        raw_locations = entry.get("locations") or []
+        raw_locations = entry.get("locations")
         if raw_player is None or not isinstance(raw_locations, list):
             continue
         try:
@@ -371,12 +323,11 @@ def _extract_collected_location_counts_from_tracker_payload(tracker_payload: dic
         except (TypeError, ValueError):
             continue
 
-        location_codes: set[int] = set()
-        for raw_location in raw_locations:
-            try:
-                location_codes.add(int(raw_location))
-            except (TypeError, ValueError):
-                continue
+        # An unreadable location list cannot safely confirm or reopen this slot.
+        try:
+            location_codes = {int(raw_location) for raw_location in raw_locations}
+        except (TypeError, ValueError):
+            continue
         counts_by_player_slot[player_slot_id] = len(location_codes)
     return counts_by_player_slot
 
@@ -610,6 +561,25 @@ def _update_tracker_checked_rows(
     return updated_total
 
 
+def _reopen_unconfirmed_releases(
+    connection: psycopg.Connection, room_id: int, reported_slots: list[int],
+) -> int:
+    # A partial tracker response cannot disprove a release for an omitted slot.
+    with connection.cursor() as cur:
+        cur.execute(
+            sql.SQL("""
+                UPDATE {table} AS m SET check_status = 'Open'
+                FROM room_players finder
+                WHERE m.room_id = %s AND m.check_status = 'Release'
+                  AND m.request_release = FALSE
+                  AND finder.room_id = m.room_id AND finder.id = m.finder_player_id
+                  AND finder.player_slot_id = ANY(%s)
+            """).format(table=_room_master_table_identifier(room_id)),
+            (room_id, reported_slots),
+        )
+        return cur.rowcount
+
+
 def _mark_checked_from_tracker_api(
     connection: psycopg.Connection,
     room_id: int,
@@ -620,6 +590,7 @@ def _mark_checked_from_tracker_api(
     *,
     measurement: JobMeasurement,
     commit: bool = True,
+    automatic: bool = False,
 ) -> _TrackerRefreshResult:
     api_url = _build_tracker_api_url_from_tracker_link(
         tracker_link, tracker_uid=tracker_uid, connection=connection,
@@ -662,10 +633,13 @@ def _mark_checked_from_tracker_api(
                 )
 
     with measurement.phase("tracker_metadata_update"):
+        reopened = 0
+        if automatic:
+            reopened = _reopen_unconfirmed_releases(connection, room_id, list(location_counts_by_slot))
         if new_checks:
             _persist_room_collected_location_counts(connection, room_id, location_counts_by_slot)
         _persist_room_activity_timers(connection, room_id, activity_timers_by_slot)
-        if new_checks:
+        if new_checks or reopened:
             _persist_room_collected_locations(connection, room_id, collected_locations)
     if commit:
         with measurement.phase("tracker_commit"):
@@ -760,28 +734,28 @@ def _calculate_auto_refresh_schedule(
     count = min(max(int(no_change_count), 0), AUTO_REFRESH_DAILY_STAGE)
     inactive = (
         latest_check_at is not None
-        and (now - latest_check_at).total_seconds() >= AUTO_REFRESH_DAILY_INTERVAL_SECONDS
+        and now - latest_check_at >= intervals.REFRESH_INACTIVE_THRESHOLD
     )
     if failed:
         interval = (
-            AUTO_REFRESH_DAILY_INTERVAL_SECONDS
+            intervals.REFRESH_INACTIVE_INTERVAL
             if count == AUTO_REFRESH_DAILY_STAGE
-            else AUTO_REFRESH_INTERVAL_SECONDS[count]
+            else intervals.REFRESH_INTERVALS[count]
         )
-        retry_at = now + timedelta(seconds=max(AUTO_REFRESH_RETRY_DELAY_SECONDS, interval))
+        retry_at = now + max(intervals.REFRESH_ERROR_RETRY, interval)
         return max(next_refresh_at or retry_at, retry_at), count, room_status
     # A release resets stage zero. Give an unchanged/cached tracker response
     # one short follow-up instead of immediately returning to the daily stage.
     if inactive and (new_checks or count > 0):
-        return now + timedelta(seconds=AUTO_REFRESH_DAILY_INTERVAL_SECONDS), AUTO_REFRESH_DAILY_STAGE, "stale"
+        return now + intervals.REFRESH_INACTIVE_INTERVAL, AUTO_REFRESH_DAILY_STAGE, "stale"
     if new_checks:
-        return now + timedelta(seconds=AUTO_REFRESH_INTERVAL_SECONDS[0]), 0, "ready"
-    count = min(count, len(AUTO_REFRESH_INTERVAL_SECONDS) - 1)
+        return now + intervals.REFRESH_INTERVALS[0], 0, "ready"
+    count = min(count, len(intervals.REFRESH_INTERVALS) - 1)
     if not manual:
-        count = min(count + 1, len(AUTO_REFRESH_INTERVAL_SECONDS) - 1)
+        count = min(count + 1, len(intervals.REFRESH_INTERVALS) - 1)
     status = "stale" if inactive else "ready"
-    interval = AUTO_REFRESH_INTERVAL_SECONDS[count]
-    return now + timedelta(seconds=interval), count, status
+    interval = intervals.REFRESH_INTERVALS[count]
+    return now + interval, count, status
 
 
 def _record_observed_check_activity(
@@ -934,7 +908,9 @@ def _get_release_request(connection: psycopg.Connection, room_id: int) -> _Relea
         cur.execute(
             """
             SELECT ro.release_requested_by_discord_id, ro.room_port,
-                   ro.room_password, tr.tracker_link
+                   ro.room_password, tr.tracker_link,
+                   (SELECT COUNT(*) FROM room_players p
+                    WHERE p.room_id = ro.room_id AND p.is_claimable = TRUE)
             FROM room_options ro
             JOIN tracked_rooms tr ON tr.id = ro.room_id
             WHERE ro.room_id = %s AND tr.room_status IN ('ready', 'stale')
@@ -945,7 +921,7 @@ def _get_release_request(connection: psycopg.Connection, room_id: int) -> _Relea
         row = cur.fetchone()
     if not row:
         return None
-    return {"requested_by": str(row[0]).strip(), "room_port": row[1],
+    return {"requested_by": str(row[0]).strip(), "room_port": row[1], "player_count": int(row[4]),
             "room_password": str(row[2] or "").strip(), "tracker_link": str(row[3] or "").strip()}
 
 def _finish_release_request(
@@ -965,13 +941,13 @@ def _finish_release_request(
                     WHERE room_id = %s AND request_release = TRUE AND check_status IN ('Open', 'Filler', 'Bugged')
                 ) THEN release_requested_by_discord_id ELSE NULL END,
                 next_auto_refresh_at = CASE WHEN %s
-                    THEN clock_timestamp() + INTERVAL '1 minute' ELSE next_auto_refresh_at END,
+                    THEN clock_timestamp() + %s ELSE next_auto_refresh_at END,
                 auto_refresh_no_change_count = CASE WHEN %s
                     THEN 0 ELSE auto_refresh_no_change_count END,
                 view_revision = view_revision + CASE WHEN %s THEN 1 ELSE 0 END
             WHERE room_id = %s
             """).format(table=table),
-            (int(room_id), released, released, released or changed, int(room_id)),
+            (int(room_id), released, intervals.REFRESH_AFTER_RELEASE, released, released or changed, int(room_id)),
         )
         return int(cur.rowcount or 0)
 
@@ -1144,6 +1120,7 @@ def _process_release_room(connection: psycopg.Connection, room_id: int) -> int:
                 groups.setdefault(row["finder_player_id"], []).append(row)
             client = archi_client.ArchipelagoClientSession(
                 server_url=server_url, room_password=request["room_password"] or None,
+                expected_player_count=request["player_count"],
             )
             for finder_id, rows in groups.items():
                 try:
@@ -1155,6 +1132,12 @@ def _process_release_room(connection: psycopg.Connection, room_id: int) -> int:
                             tag_username=tag_username,
                         ))
                     successful_ids.extend(row["id"] for row in rows)
+                except archi_client.RoomSizeMismatchError as exc:
+                    measurement_error = exc
+                    sent = set(successful_ids)
+                    failed_ids = [row["id"] for row in release_rows if row["id"] not in sent]
+                    logger.warning("Release stopped for room_id=%s: %s", room_id, exc)
+                    break
                 except Exception as exc:
                     measurement_error = exc
                     failed_ids.extend(row["id"] for row in rows)
@@ -1195,7 +1178,7 @@ def _process_requested_location_releases(
         candidates = _list_release_candidates(connection)
     except Exception:
         connection.rollback()
-        retry_deadlines[0] = time.monotonic() + RELEASE_RETRY_DELAY_SECONDS
+        retry_deadlines[0] = time.monotonic() + intervals.RELEASE_RETRY_DELAY.total_seconds()
         raise
     processed = 0
     for room_id in candidates:
@@ -1207,7 +1190,7 @@ def _process_requested_location_releases(
                     processed += _process_release_room(connection, room_id)
         except Exception:
             connection.rollback()
-            retry_deadlines[room_id] = time.monotonic() + RELEASE_RETRY_DELAY_SECONDS
+            retry_deadlines[room_id] = time.monotonic() + intervals.RELEASE_RETRY_DELAY.total_seconds()
             logger.exception("Failed while processing requested releases for room_id=%s; retry delayed.", room_id)
     return processed
 
@@ -1446,7 +1429,7 @@ def _process_next_cleanup_room(
                 measurement.finish("failed", exc)
             finally:
                 # Retain the cooldown even if rollback or failure reporting fails.
-                cleanup_retry_deadlines[retry_key] = time.monotonic() + CLEANUP_RETRY_DELAY_SECONDS
+                cleanup_retry_deadlines[retry_key] = time.monotonic() + intervals.CLEANUP_RETRY_DELAY.total_seconds()
         return 0
     cleanup_retry_deadlines.pop(retry_key, None)
     logger.info("Cleaned up room_id=%s and archived status as %s.", room_id, room_status)
@@ -1541,6 +1524,7 @@ def _process_locations_update(
                 tracker_uid=str(request_row["tracker_uid"] or ""),
                 previous_collected_locations=int(request_row.get("collected_locations") or 0),
                 http_session=http_session, measurement=measurement, commit=False,
+                automatic=not request_row["manual"],
             )
         with measurement.phase("completion_check"):
             room_completed = _finalize_room_if_completed(
@@ -1610,6 +1594,7 @@ def _run_worker_cycle(
     release_retry_deadlines: dict[int, float],
     run_poll_tasks: bool,
     run_auto_refresh_planning: bool,
+    stop: threading.Event | None = None,
 ) -> int:
     if run_poll_tasks:
         now = time.monotonic()
@@ -1617,6 +1602,8 @@ def _run_worker_cycle(
         for key in expired_keys:
             del cleanup_retry_deadlines[key]
         for room_status in ("delete", "done"):
+            if stop is not None and stop.is_set():
+                return 0
             try:
                 _process_next_cleanup_room(
                     connection, http_session=http_session, room_status=room_status,
@@ -1626,12 +1613,16 @@ def _run_worker_cycle(
                 connection.rollback()
                 logger.exception("Failed while processing cleanup queue status=%s.", room_status)
 
+        if stop is not None and stop.is_set():
+            return 0
         try:
             _process_requested_location_releases(connection, retry_deadlines=release_retry_deadlines)
         except Exception:
             connection.rollback()
             logger.exception("Failed while processing requested item releases.")
 
+    if stop is not None and stop.is_set():
+        return 0
     if run_auto_refresh_planning:
         try:
             _initialize_auto_refresh_schedules(connection)
@@ -1646,7 +1637,7 @@ def _run_worker_cycle(
         connection.rollback()
         logger.exception("Failed while processing requested location updates.")
 
-    if run_poll_tasks and processed_refreshes < 1:
+    if run_poll_tasks and processed_refreshes < 1 and (stop is None or not stop.is_set()):
         try:
             _process_done_room_total_checks_backfill(connection, http_session=http_session)
         except Exception:
@@ -1664,61 +1655,74 @@ def _worker_idle_sleep_seconds(
     next_auto_refresh_planning_at: float,
     auto_refresh_planning_enabled: bool,
 ) -> float:
-    wait_candidates = [max(0.1, float(poll_interval))]
+    wait_candidates = [max(intervals.MAIN_MIN_POLL_INTERVAL.total_seconds(), float(poll_interval))]
     wait_candidates.append(max(0.0, float(next_poll_tasks_at) - float(now)))
     if auto_refresh_planning_enabled:
         wait_candidates.append(max(0.0, float(next_auto_refresh_planning_at) - float(now)))
     return min(wait_candidates)
 
 
-def run_worker_loop(poll_interval: float = 2) -> None:
+def run_worker_loop(
+    stop: threading.Event, poll_interval: float = intervals.MAIN_POLL_INTERVAL.total_seconds(),
+) -> None:
     database_url = get_database_url()
-    poll_interval_seconds = max(0.1, float(poll_interval))
+    poll_interval_seconds = max(intervals.MAIN_MIN_POLL_INTERVAL.total_seconds(), float(poll_interval))
     logger.info("Backend worker started. Poll interval: %ss", poll_interval_seconds)
     next_poll_tasks_at = 0.0
     next_auto_refresh_planning_at = 0.0
     cleanup_retry_deadlines: dict[tuple[str, int], float] = {}
     release_retry_deadlines: dict[int, float] = {}
 
+    helpers = [_HelperRunner(script, stop) for script in (ROOM_DATA_GENERATOR_SCRIPT, CHEESY_SYNC_SCRIPT)]
+    helpers_started = False
+
+    def consume(connection: psycopg.Connection) -> None:
+        nonlocal helpers_started, next_poll_tasks_at, next_auto_refresh_planning_at
+        if not helpers_started:
+            for helper in helpers:
+                helper.start()
+            helpers_started = True
+        while not stop.is_set():
+            cycle_started_at = time.monotonic()
+            poll_tasks_due = cycle_started_at >= next_poll_tasks_at
+            auto_refresh_planning_due = (
+                not DEV and cycle_started_at >= next_auto_refresh_planning_at
+            )
+            processed_refreshes = _run_worker_cycle(
+                connection,
+                http_session,
+                cleanup_retry_deadlines=cleanup_retry_deadlines,
+                release_retry_deadlines=release_retry_deadlines,
+                run_poll_tasks=poll_tasks_due,
+                run_auto_refresh_planning=auto_refresh_planning_due,
+                stop=stop,
+            )
+            cycle_finished_at = time.monotonic()
+            if poll_tasks_due:
+                next_poll_tasks_at = cycle_started_at + poll_interval_seconds
+            if auto_refresh_planning_due:
+                next_auto_refresh_planning_at = (
+                    cycle_started_at + intervals.REFRESH_PLANNING_INTERVAL.total_seconds()
+                )
+
+            if processed_refreshes < 1:
+                sleep_seconds = _worker_idle_sleep_seconds(
+                    now=cycle_finished_at,
+                    poll_interval=poll_interval_seconds,
+                    next_poll_tasks_at=next_poll_tasks_at,
+                    next_auto_refresh_planning_at=next_auto_refresh_planning_at,
+                    auto_refresh_planning_enabled=not DEV,
+                )
+                if sleep_seconds > 0:
+                    stop.wait(sleep_seconds)
+
     with requests.Session() as http_session:
-        with psycopg.connect(database_url) as connection:
-            while True:
-                cycle_started_at = time.monotonic()
-                poll_tasks_due = cycle_started_at >= next_poll_tasks_at
-                auto_refresh_planning_due = (
-                    not DEV and cycle_started_at >= next_auto_refresh_planning_at
-                )
-                processed_refreshes = _run_worker_cycle(
-                    connection,
-                    http_session,
-                    cleanup_retry_deadlines=cleanup_retry_deadlines,
-                    release_retry_deadlines=release_retry_deadlines,
-                    run_poll_tasks=poll_tasks_due,
-                    run_auto_refresh_planning=auto_refresh_planning_due,
-                )
-                cycle_finished_at = time.monotonic()
-                if poll_tasks_due:
-                    next_poll_tasks_at = cycle_started_at + poll_interval_seconds
-                if auto_refresh_planning_due:
-                    next_auto_refresh_planning_at = (
-                        cycle_started_at + AUTO_REFRESH_PLANNING_INTERVAL_SECONDS
-                    )
-
-                if processed_refreshes < 1:
-                    sleep_seconds = _worker_idle_sleep_seconds(
-                        now=cycle_finished_at,
-                        poll_interval=poll_interval_seconds,
-                        next_poll_tasks_at=next_poll_tasks_at,
-                        next_auto_refresh_planning_at=next_auto_refresh_planning_at,
-                        auto_refresh_planning_enabled=not DEV,
-                    )
-                    if sleep_seconds > 0:
-                        time.sleep(sleep_seconds)
-
-
-def _require_database_ready() -> None:
-    with psycopg.connect(get_database_url()) as connection:
-        require_shared_storage(connection.execute)
+        try:
+            worker_runtime.run_worker(database_url, MAIN_WORKER_LOCK_NAME, stop, consume)
+        finally:
+            stop.set()
+            for helper in helpers:
+                helper.join()
 
 
 def main() -> None:
@@ -1726,18 +1730,8 @@ def main() -> None:
         level=logging.INFO,
         format="[%(levelname)s] - %(message)s",
     )
-    _require_database_ready()
-    room_data_runner = _RoomDataGeneratorRunner()
-    cheesy_runner = _CheesySyncRunner()
-    try:
-        room_data_runner.start()
-        cheesy_runner.start()
-        run_worker_loop(poll_interval=2)
-    finally:
-        try:
-            cheesy_runner.stop()
-        finally:
-            room_data_runner.stop()
+    run_worker_loop(worker_runtime.shutdown_event())
+
 
 if __name__ == "__main__":
     main()

@@ -58,8 +58,9 @@ environment variables; later sources take precedence. Keep local configuration
 out of version control. The frontend also accepts `FLASK_DEBUG`, defaulting to
 `false`.
 
-`DEV=TRUE` disables backend automatic refresh selection and schedule
-initialization. Manual refreshes and the other queues remain active.
+`DEV=TRUE` disables scheduled tracker refreshes, tracker schedule initialization
+and timed Cheesy synchronization. Manual requests and Cheesy synchronization
+on opening the admin pages remain active.
 The generator limits decompressed multidata to 256 MiB before unpickling.
 This fixed limit is separate from the 100 MiB
 selected-upload and 400 MiB HTTP request limits. It does not limit the size of
@@ -120,7 +121,7 @@ The direct frontend command uses Flask's development server. For a Unix
 deployment, Gunicorn can serve the application behind an HTTPS reverse proxy:
 
 ```sh
-gunicorn --chdir frontend --bind 127.0.0.1:8000 app:app
+gunicorn --chdir frontend --workers 4 --bind 127.0.0.1:8000 app:app
 ```
 
 Configure the Discord redirect URI for the public HTTPS address and use the
@@ -130,6 +131,8 @@ describes helper shutdown and restart behavior. Deployment is manual.
 
 ## Project references
 
+- [Synchronization intervals](shared/sync_intervals.py) for tracker refreshes,
+  Cheesy, worker polling, retries and restarts.
 - [Backend](backend/BACKEND_OVERVIEW.md): generation, refresh scheduling,
   releases, synchronization and cleanup.
 - [Frontend overview](frontend/FRONTEND_OVERVIEW.md): pages, room flows and rendering.

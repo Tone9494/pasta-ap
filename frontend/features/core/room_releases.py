@@ -6,7 +6,7 @@ import uuid
 from sqlalchemy import text
 import websockets
 
-from shared.archipelago_protocol import build_connect_payload
+from shared.archipelago_protocol import build_connect_payload, matches_player_count
 from shared.trackers import TrackerHostLookupError, build_ap_server_url
 
 from features.core import checks, performance
@@ -20,6 +20,7 @@ RELEASE_CONNECTION_OK = "ok"
 RELEASE_CONNECTION_ROOM_UNREACHABLE = "room_unreachable"
 RELEASE_CONNECTION_PASSWORD_INVALID = "password_invalid"
 RELEASE_CONNECTION_HOST_CHECK_FAILED = "host_check_failed"
+RELEASE_CONNECTION_ROOM_SIZE_MISMATCH = "room_size_mismatch"
 
 
 def get_room_release_settings(room_id: int) -> dict[str, object]:
@@ -140,11 +141,13 @@ def _get_release_probe_admin_tag_name(discord_user_id: str) -> str:
     return f"admin_{discord_id_clean}"
 
 
-def _get_release_probe_player_connection_data(room_id: int, discord_user_id: str) -> tuple[str, str]:
+def _get_release_probe_player_connection_data(room_id: int, discord_user_id: str) -> tuple[str, str, int]:
     discord_id_clean = str(discord_user_id or "").strip()
     query = text(
         """
-        SELECT player_slotname, game
+        SELECT player_slotname, game,
+               (SELECT COUNT(*) FROM room_players
+                WHERE room_id = :room_id AND is_claimable = TRUE) AS player_count
         FROM room_players
         WHERE room_id = :room_id
           AND player_slotname IS NOT NULL
@@ -183,8 +186,12 @@ def _get_release_probe_player_connection_data(room_id: int, discord_user_id: str
             },
         ).mappings().first()
     if not row:
-        return "", ""
-    return str(row.get("player_slotname") or "").strip(), str(row.get("game") or "").strip()
+        return "", "", 0
+    return (
+        str(row.get("player_slotname") or "").strip(),
+        str(row.get("game") or "").strip(),
+        int(row["player_count"]),
+    )
 
 
 def _parse_archipelago_packets(raw_message: str | bytes) -> list[dict]:
@@ -204,6 +211,7 @@ async def _probe_release_connection_async(
     player_game: str,
     tag_username: str,
     room_password: str,
+    expected_player_count: int,
 ) -> str:
     connect_payload = build_connect_payload(
         player_name=player_name,
@@ -235,6 +243,8 @@ async def _probe_release_connection_async(
                     if cmd != "Connected":
                         continue
 
+                    if not matches_player_count(packet, expected_player_count):
+                        return RELEASE_CONNECTION_ROOM_SIZE_MISMATCH
                     return RELEASE_CONNECTION_OK
     except websockets.exceptions.ConnectionClosed:
         if opened_socket:
@@ -274,7 +284,9 @@ def validate_release_connection(
         return RELEASE_CONNECTION_ROOM_UNREACHABLE
 
     requested_by_value = str(requested_by_discord_id or "").strip()
-    player_name, player_game = _get_release_probe_player_connection_data(room_id_value, requested_by_value)
+    player_name, player_game, player_count = _get_release_probe_player_connection_data(
+        room_id_value, requested_by_value,
+    )
     if not player_name or not player_game:
         return RELEASE_CONNECTION_ROOM_UNREACHABLE
 
@@ -288,6 +300,7 @@ def validate_release_connection(
             player_game=player_game,
             tag_username=tag_username,
             room_password=room_password_clean,
+            expected_player_count=player_count,
         )
     )
 

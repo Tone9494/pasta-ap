@@ -9,6 +9,7 @@ checks, sends releases, synchronizes claims and archives rooms.
 | Module | Responsibility |
 | --- | --- |
 | `main.py` | Refresh scheduling, release queue, cleanup and helper process management. |
+| `worker_runtime.py` | Shutdown signals, PostgreSQL session ownership and reconnection. |
 | `Generate_Room_Data.py` | Upload decoding, tracker validation, reference data and shared check writes. |
 | `archi_client.py` | WebSocket connection and `LocationChecks` delivery for a finder slot. |
 | `cheesy_sync.py` | Independent CheesyTracker claim synchronization. |
@@ -16,6 +17,7 @@ checks, sends releases, synchronizes claims and archives rooms.
 | `../database/tracker_hosts.py` | Direct database lookups for additional tracker hosts. |
 | `../shared/config.py` | Configuration loading and PostgreSQL URL conversion. |
 | `../shared/atomic_files.py` | Same-directory temporary writes and atomic file replacement. |
+| [`../shared/sync_intervals.py`](../shared/sync_intervals.py) | Tracker refresh, Cheesy sync, polling, supervision and recovery intervals. |
 | `../shared/performance_metrics.py` | Asynchronous technical measurements. |
 
 Start from the project root with `python backend/main.py`. Dependencies are in
@@ -23,11 +25,28 @@ Start from the project root with `python backend/main.py`. Dependencies are in
 and `websockets`. Database setup and role permissions are in the
 [database reference](../database/README.md).
 
-The main process starts the generator and Cheesy helper with the same interpreter.
-Shutdown terminates both helpers, allowing ten seconds before forced termination.
-A stopped Cheesy helper restarts after five seconds. A stopped generator is logged
-and requires restarting the backend. Run exactly one main refresh worker per
-database: refresh queue selection has no worker ownership lock.
+## Worker ownership and shutdown
+
+Run one main process per database. Each worker needs a dedicated PostgreSQL
+session. Use a direct connection or session pooling. Transaction pooling cannot
+preserve the session advisory locks across commits.
+
+| Worker | Session lock | Behavior when occupied |
+| --- | --- | --- |
+| Main | `pasta:main:worker` | A duplicate startup exits with code 75 before spawning helpers. |
+| Generator | `pasta:generator:worker` | Waits for the lock before inspecting abandoned rooms or consuming uploads. |
+| Cheesy | `pasta:cheesy_sync:worker` | Waits for the lock before reading requests. |
+
+The main process starts both helpers with its Python interpreter after verifying
+shared storage and acquiring ownership. Each helper has its own database session.
+An unexpected exit triggers a restart after 5, 10, 20, 40 and then 60 seconds
+per attempt. Five minutes of uninterrupted runtime resets that helper's delay.
+
+`SIGTERM` and `SIGINT` request shutdown and interrupt idle and restart waits.
+Helpers also receive a stop request when the parent closes their input pipe or
+exits unexpectedly. On shutdown the parent stops launching helpers, allows each
+up to ten seconds to finish and kills and reaps any remaining child. A running
+database or network operation can delay the main process until it returns.
 
 ## Configuration and tracker access
 
@@ -38,14 +57,19 @@ environment variables, with later sources taking precedence. Examples are in
 | Setting | Use |
 | --- | --- |
 | `DATABASE_URL` | Shared PostgreSQL database; accepts `postgresql://` and `postgresql+psycopg://`. |
-| `DEV` | Defaults to `false`. True disables automatic refresh selection and schedule initialization; manual refreshes and other queues remain active. |
+| `DEV` | Defaults to `false`. True disables scheduled tracker refreshes, schedule initialization and timed Cheesy syncs. Manual and admin-open requests remain active. |
 | `PERFORMANCE_METRICS_ENABLED` | Enables technical measurements; defaults to `true`. |
 | `PERFORMANCE_REQUEST_SAMPLE_RATE` | Shared frontend measurement setting; defaults to `0.10`. |
 | `PERFORMANCE_SLOW_REQUEST_MS` | Shared frontend measurement setting; defaults to `750`. |
 
-The main worker and generator each reuse an HTTP session and database connection.
-The Cheesy helper reuses its HTTP session and reconnects after database failures
-with a five-second delay.
+Each worker reuses its HTTP session and connects to PostgreSQL with a five-second
+connection timeout. After connection loss the worker closes its session and
+retries after 2, 5, 10, 20, 30 and then 60 seconds per attempt. A minute of
+ownership resets the delay. Each new session checks shared storage and must
+reacquire its own lock before taking more work. A reconnecting worker waits if
+the previous session still holds the lock. Incompatible shared storage exits
+with code 78. The main process retains cleanup and release retry deadlines
+across reconnects. The external delivery caveat in [Releases](#releases) applies.
 
 The primary tracker host is always allowed by
 [`shared/trackers.py`](../shared/trackers.py). Every other host is checked against
@@ -123,8 +147,17 @@ Build failures set `failed` and `generation_error`. Deadlocks roll back the curr
 transaction and retry the build up to three times with exponential backoff and
 jitter. The room remains `generating` during retries.
 
-The main entry point verifies shared check storage before launching generator
-and Cheesy helpers.
+The exclusive generator checks for interrupted work on acquiring its session
+lock and at one-minute intervals between jobs. It skips locked room rows.
+An abandoned `generating` room becomes `failed`. A `new` room at least ten
+minutes old becomes `failed` only if both the raw upload and prepared JSON are
+absent while the generator holds the room row lock. Recovery preserves files
+and partial data. A room admin can retry by uploading the file again.
+
+The generator rechecks the original database session and locks the generating
+room before publishing prepared data or moving an upload. Status publication
+requires the room to remain `generating`. Only a successful transition to
+`ready` initializes the refresh schedule and advances the view revision.
 
 ## Data and states
 
@@ -162,6 +195,23 @@ other than `Checked`, including `Release`, prevents completion. See
 
 ## Worker and refresh scheduling
 
+[`shared/sync_intervals.py`](../shared/sync_intervals.py) defines durations as
+Python `timedelta` values. PostgreSQL receives interval parameters directly.
+Monotonic deadlines and process waits use seconds. Restart the affected
+processes after changing an interval. Persisted refresh deadlines remain
+in effect until the scheduler recalculates them.
+
+Set the five `REFRESH_INTERVALS` durations in stage order. The persisted
+counter reserves stage 5 for inactive rooms. `REFRESH_INACTIVE_THRESHOLD`
+controls when a room qualifies for that stage and `REFRESH_INACTIVE_INTERVAL`
+sets its refresh frequency. The first refresh after generation and the
+follow-up after a release each have a separate delay.
+
+The module also holds queue polling, helper monitoring, lock retry, database
+reconnect, restart and write retry intervals. HTTP, WebSocket, database
+operation and shutdown timeouts belong to their respective clients and
+workers.
+
 On a two-second cooldown, the worker attempts at most one eligible `delete` room
 and one eligible `done` room, then processes signaled releases. Failed attempts
 count toward each status's allowance. Rooms are selected by creation time and ID;
@@ -187,7 +237,8 @@ Automatic work selects the oldest due `next_auto_refresh_at` and room ID. Only
 current database time.
 
 Refresh rejects missing or decreasing total check counts. An unchanged total
-updates activity without slot lookup or check-row writes. An increased total
+updates activity and skips the normal check import. Automatic refreshes also
+reopen unconfirmed releases for reported slots. An increased total
 processes only slots whose collected count increased, matching numeric
 slot/location codes to stored player/location IDs in batches of 2,000. Slot
 counts, activity and the room total are persisted in that order for increased
@@ -196,8 +247,8 @@ check row changes. Tracker totals determine whether checks are new.
 
 Check writes, total/slot counters, activity, deadline, status and successful
 manual-flag completion commit together. Automatic refreshes preserve manual
-requests submitted during their HTTP call. Counter changes publish a view
-revision. Completion cleanup belongs to the same refresh transaction.
+requests submitted during their HTTP call. Counter changes and reopened
+checks publish a view revision. Completion cleanup belongs to the same refresh transaction.
 
 `next_auto_refresh_at` stores the deadline; `auto_refresh_no_change_count` stores
 the interval stage:
@@ -246,10 +297,18 @@ transaction or options-row lock spans the WebSocket communication. Each release
 transaction uses a one-second lock timeout and five-second statement timeout.
 
 The WebSocket client connects with slot name, game and room password. Its tag
-contains the initiating admin's normalized Discord display name. After
-`Connected`, it sends deduplicated positive numeric location IDs in
-`LocationChecks`. Delivery completes when the send returns; refresh obtains
-tracker confirmation.
+contains the initiating admin's normalized Discord display name. On each
+`Connected` response, the sender checks the player count before sending
+deduplicated positive numeric location IDs in `LocationChecks`. Delivery
+completes when the send returns. Tracker refresh confirms individual checks.
+
+The frontend probe and backend sender each compare the room's claimable
+`room_players` count with the player slots in `Connected.slot_info` (type 1).
+This includes offline players and excludes spectators and ItemLink groups.
+Missing or invalid slot data and count mismatches block the probe or stop the
+remaining backend groups. Earlier successful sends retain their results.
+This check catches many wrong ports. Rooms with matching counts and compatible
+slot credentials can still belong to different seeds.
 
 The complete client operation has a fixed 30-second timeout covering opening,
 authentication and sending, including waiting for `Connected`. Unrelated packets
@@ -267,15 +326,22 @@ with `archi_client.py`; frontend connection verification sends Connect only.
 The result transaction rechecks the room's active status and tracker identity.
 Successful selected rows become `Release`, preserving `Checked` states and
 timestamps. A failed slot clears only its selected requests, keeps `Bugged` and
-resets other eligible selected rows to `Open`; remaining groups continue.
+resets other eligible selected rows to `Open`. Ordinary slot failures allow
+remaining groups to continue.
 Requests added during delivery keep their flags and requester signal. The
 options row is locked before a fresh pending-check query so a request committed
 while the worker waits is also preserved.
 
-At least one successful group resets stage 0 and schedules a refresh one minute
-after completion, preserving room status and pending manual refresh. The signal
-is cleared only when no eligible checks remain pending. An empty signal is
-cleared without sending anything. Missing or invalid ports (outside 1–65535),
+At least one successful group resets stage 0 and schedules an automatic refresh
+four minutes after completion, preserving room status and pending manual refresh.
+Manual refreshes can move this deadline. Both refresh modes apply tracker
+confirmations as `Checked`. Only a successful automatic refresh returns remaining
+`Release` checks to `Open` for slots with reported location lists, even when the
+total is unchanged. This does not queue another send. A failed refresh rolls
+back check changes.
+
+The worker clears the signal when no eligible checks remain pending. An empty
+signal triggers no send. Missing or invalid ports (outside 1–65535),
 invalid server addresses and invalid selected slot/game/location data finish
 the selected requests as failed without opening a socket; checks remain
 available for another release request.
@@ -289,9 +355,25 @@ database failure and may be repeated on retry.
 ## Cheesy claim synchronization
 
 The independent helper consumes `request_cheesy` for `ready` and `stale` rooms.
-The session advisory lock `spheretracker:cheesy_sync:worker` permits one consumer
-per database. An empty queue sleeps for two seconds. Queue reads and HTTP use
-an autocommit connection without holding business transactions open.
+The session advisory lock `pasta:cheesy_sync:worker` permits one consumer
+per database. Requested work takes priority and the idle worker checks for it
+every two seconds. The worker uses an autocommit connection and holds no
+business transaction during HTTP.
+
+The [shared intervals](../shared/sync_intervals.py) define the following Cheesy schedule.
+
+| Trigger | Eligibility |
+| --- | --- |
+| Manual button | Immediate, including during a failure pause. The first request can create a tracker. |
+| Opening an admin section | Linked room with no successful sync in the last 15 minutes and no active failure pause. |
+| Timed worker | Linked room due six hours after success for `ready` or 24 hours for `stale`. A failed attempt instead becomes due after 30 minutes. |
+
+The timed worker plans up to twelve linked rooms per minute, prioritizing
+unknown sync times and then the oldest successes. It leaves at least five
+seconds between finishing one automatic attempt and starting the next.
+Each candidate is rechecked against current status, tracker ID, request flag
+and timestamps before setting the pending flag. Busy rows are skipped.
+The pending flag and timestamps survive restarts. DEV disables timed selection.
 
 The helper creates or reuses `cheesy_tracker_id`, persisting a created ID before
 fetching claims. HTTP uses five-second connect and 30-second read timeouts.
@@ -305,14 +387,18 @@ follows are created only for public rooms, using the visibility locked during
 the write transaction. Existing follows and admin roles are preserved. Link-only
 rooms allow manual following through a direct room link; private room access
 remains restricted to room admins. Claims, eligible follows, a revision for
-changed claims and successful flag completion commit together. Invalid or
-unclaimed entries leave existing claims untouched. Room status is preserved.
+changed claims, `last_cheesy_sync_at`, clearing `cheesy_retry_after` and
+completing the pending flag commit together. A successful sync advances the
+timestamp even if no claim changes. Valid Cheesy assignments override local
+claims. Invalid or unclaimed entries leave existing claims untouched.
+A response without a games list fails the sync. Room status is preserved.
 
 Writes lock affected players in ID order and revalidate room identity/status and
 the options flag using NOWAIT. Local lock/statement timeouts are one and five
 seconds. Lock/deadlock conflicts retry the cached payload up to three attempts.
-Failure or cancellation clears the flag separately; concurrent requests may
-coalesce. Process interruption can leave a request for restart processing, and
+Failure or cancellation clears the flag separately. Failure preserves the last
+success and sets `cheesy_retry_after` to 30 minutes after failure. Concurrent
+requests can share the running operation. Process interruption can leave a request for restart processing, and
 an interrupted external tracker creation can be repeated.
 
 ## Completion and deletion

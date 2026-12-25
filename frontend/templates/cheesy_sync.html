@@ -1,0 +1,20 @@
+{% macro cheesy_sync(room, section, visible=true) %}
+  {% set admin = section != "claim" %}
+  <form id="sync-cheesy-claims-form" method="post" {% if not visible %}hidden{% endif %}
+        data-section="{{ section }}"
+        action="{{ url_for('manage_room_claims_sync_cheesy' if admin else 'room_claim_sync_cheesy', room_seed=room.seed) }}"
+        data-status-url="{{ url_for('manage_room_claims_cheesy_sync_status' if admin else 'room_claim_cheesy_sync_status', room_seed=room.seed) }}"
+        style="margin:0;text-align:center;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="section" value="{{ section }}">
+    {% if visible %}
+      <button id="sync-cheesy-claims-button" type="submit" class="btn nav"
+              style="border-color:#facc15;background:#ca8a04;color:#111827;">
+        <span class="sync-cheesy-label">Sync Cheesy Claims</span><span class="refresh-spinner" aria-hidden="true"></span>
+      </button>
+      <small data-cheesy-time style="display:block;margin-top:5px;color:#94a3b8;">Checking status...</small>
+      <small data-cheesy-error role="status" style="display:block;color:#fca5a5;"></small>
+    {% endif %}
+  </form>
+  <script defer src="{{ url_for('static', filename='cheesy_claim_sync.js') }}"></script>
+{% endmacro %}
