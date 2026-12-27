@@ -191,11 +191,10 @@ case sensitivity. Reads use 64 KiB chunks, with a 100 MiB selected-file limit,
 empty files, invalid ZIP data and exceeded limits receive English validation
 messages. Flask and the route size guards enforce a 400 MiB request limit.
 
-The Create route checks tracker visibility/status, login and room-creation
-permission before reading an upload. Reusing a failed room through Create also
-requires the actor's admin membership for that room. The dedicated retry route
-checks the actor's admin membership and the room's failed state, then validates
-the replacement tracker. Both routes use the same byte reader and
+The Create route checks tracker visibility, room status and login. Only new
+rooms require `can_create_room`. Both retry routes verify that the user is
+an admin of the failed room before reading the upload. The dedicated retry
+route also validates the replacement tracker. Both routes use the same byte reader and
 `room_uploads.store_room_upload`. New rooms are resolved by their created seed
 through `rooms.get_room_id_by_seed`; `rooms.publish_new_room_upload` locks and
 rechecks the new row before publishing. An initial publication error conditionally
@@ -204,8 +203,8 @@ marks only a still-new room as failed.
 `store_room_upload` writes `room_<id>.archipelago` through
 `shared.atomic_files.atomic_write`: an exclusive temporary file in the same
 directory is flushed, synced and atomically replaced. The helper cleans up its
-temporary file on ordinary failures. It then removes stale prepared JSON while
-the caller still holds the tracked-room lock. Retry status and optional tracker
+temporary file on ordinary failures. The generator checks the original upload
+under the same tracked-room lock. Retry status and optional tracker
 changes commit after publication; a waiting retry rechecks the status before
 touching files. Filesystem replacement and database commit are separate operations:
 a failed retry commit can leave a complete upload with a failed room, which the

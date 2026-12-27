@@ -1,19 +1,11 @@
-import builtins
-import collections
-import enum
-import io
-import json
 import logging
-import pickle
 import random
 import re
-import shutil
+import stat
 import sys
 import threading
 import time
-import typing
-import zlib
-from collections.abc import Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -26,10 +18,10 @@ if str(MAINPATH) not in sys.path:
     sys.path.insert(0, str(MAINPATH))
 
 from backend import worker_runtime
+from backend.archipelago_decoder import decode_room
 from shared import sync_intervals as intervals
 from shared.config import get_database_url as get_shared_database_url
-from shared.atomic_files import atomic_write
-from shared.performance_metrics import get_performance_metrics
+from shared.performance_metrics import JobMeasurement, get_performance_metrics
 from shared.trackers import build_static_tracker_api_url as _build_static_tracker_api_url_from_tracker_link
 
 ROOM_EXTRACTED_DATA_DIR = MAINPATH / "room_extracted_data"
@@ -38,8 +30,7 @@ FAILED_DIR = ROOM_EXTRACTED_DATA_DIR / "failed"
 GENERATOR_WORKER_LOCK_NAME = "pasta:generator:worker"
 DEADLOCK_MAX_RETRIES = 3
 MAX_ENTRY_TEXT_LENGTH = 150
-MAX_ARCHIPELAGO_UNPACKED_BYTES = 256 * 1024 * 1024
-_LOCATION_SET_PATTERN = re.compile(r"-?\d+")
+GENERATOR_BATCH_SIZE = 50
 
 
 logger = logging.getLogger("backend.Generate_Room_Data")
@@ -110,139 +101,10 @@ class _RoomGenerationData:
         )
 
 
-class ByValue:
-    """
-    Mixin for enums to pickle value instead of name (restores pre-3.11 behavior).
-    """
-
-    def __reduce_ex__(self, _prot):
-        return self.__class__, (getattr(self, "value"),)
-
-
-class NetworkItem(typing.NamedTuple):
-    item: int
-    location: int
-    player: int
-    flags: int = 0
-
-
-class ClientStatus(ByValue, enum.IntEnum):
-    CLIENT_UNKNOWN = 0
-    CLIENT_CONNECTED = 5
-    CLIENT_READY = 10
-    CLIENT_PLAYING = 20
-    CLIENT_GOAL = 30
-
-
-class HintStatus(ByValue, enum.IntEnum):
-    HINT_UNSPECIFIED = 0
-    HINT_NO_PRIORITY = 10
-    HINT_AVOID = 20
-    HINT_PRIORITY = 30
-    HINT_FOUND = 40
-
-
-class Hint(typing.NamedTuple):
-    receiving_player: int
-    finding_player: int
-    location: int
-    item: int
-    found: bool
-    entrance: str = ""
-    item_flags: int = 0
-    status: HintStatus = HintStatus.HINT_UNSPECIFIED
-    hidden: bool = False
-    item_hidden: bool = False
-
-
-class SlotType(ByValue, enum.IntFlag):
-    spectator = 0b00
-    player = 0b01
-    group = 0b10
-
-
-class NetworkSlot(typing.NamedTuple):
-    name: str
-    game: str
-    type: SlotType
-    group_members: Sequence[int] = ()
-
-
-SAFE_BUILTINS = frozenset((
-    "set",
-    "frozenset",
-))
-
-NETUTILS_CLASSES = {
-    "NetworkItem": NetworkItem,
-    "ClientStatus": ClientStatus,
-    "Hint": Hint,
-    "SlotType": SlotType,
-    "NetworkSlot": NetworkSlot,
-    "HintStatus": HintStatus,
-}
-
-
-class RestrictedUnpickler(pickle.Unpickler):
-    def find_class(self, module: str, name: str) -> type:
-        if module == "builtins" and name in SAFE_BUILTINS:
-            return getattr(builtins, name)
-        if module == "collections" and name == "Counter":
-            return collections.Counter
-        if module == "NetUtils" and name in NETUTILS_CLASSES:
-            return NETUTILS_CLASSES[name]
-        raise pickle.UnpicklingError(f"global '{module}.{name}' is forbidden")
-
-
-def restricted_loads(data: bytes):
-    return RestrictedUnpickler(io.BytesIO(data)).load()
-
-
-def decompress(data: bytes) -> dict:
-    if not data:
-        raise RuntimeError("The uploaded .archipelago file is empty.")
-    format_version = data[0]
-    if format_version > 3:
-        raise RuntimeError(
-            f"Unsupported Archipelago multidata format version {format_version}. "
-            "Please upload a file created by a supported Archipelago version."
-        )
-    decompressor = zlib.decompressobj()
-    try:
-        unpacked = decompressor.decompress(data[1:], MAX_ARCHIPELAGO_UNPACKED_BYTES + 1)
-    except zlib.error as exc:
-        raise RuntimeError("The uploaded .archipelago file contains invalid compressed data.") from exc
-    if len(unpacked) > MAX_ARCHIPELAGO_UNPACKED_BYTES:
-        limit_mib = MAX_ARCHIPELAGO_UNPACKED_BYTES // (1024 * 1024)
-        raise RuntimeError(f"The uploaded .archipelago file exceeds the unpacked data limit of {limit_mib} MiB.")
-    if not decompressor.eof:
-        raise RuntimeError("The uploaded .archipelago file contains incomplete compressed data.")
-    if not unpacked:
-        raise RuntimeError("The uploaded .archipelago file contains no multidata.")
-    return restricted_loads(unpacked)
-
-def return_data(filename: Path) -> dict:
-
-    with filename.open("rb") as file:
-        multidata = decompress(file.read())
-        selected_data = {
-            "slot_info": multidata["slot_info"],
-            "spheres": multidata["spheres"],
-            "locations": multidata["locations"],
-            "datapackage": multidata["datapackage"]}
-
-        return selected_data
-
 def _ensure_directories() -> None:
     ROOM_EXTRACTED_DATA_DIR.mkdir(parents=True, exist_ok=True)
     DONE_DIR.mkdir(parents=True, exist_ok=True)
     FAILED_DIR.mkdir(parents=True, exist_ok=True)
-
-def _move_to_directory(source_file: Path, target_directory: Path) -> None:
-    target_path = target_directory / source_file.name
-    if target_path.exists():
-        target_path.unlink()
-    shutil.move(str(source_file), str(target_path))
 
 
 def _room_master_table_identifier(room_id: int) -> sql.Identifier:
@@ -300,20 +162,22 @@ def _set_room_status(
     return changed
 
 
+def _upload_path(room_id: int) -> Path:
+    return ROOM_EXTRACTED_DATA_DIR / f"room_{room_id}.archipelago"
+
+
 def _has_room_source(room_id: int) -> bool:
-    # A storage error must not be mistaken for an interrupted upload.
-    ROOM_EXTRACTED_DATA_DIR.stat()
-    for suffix in (".archipelago", ".json"):
-        try:
-            (ROOM_EXTRACTED_DATA_DIR / f"room_{room_id}{suffix}").stat()
-        except FileNotFoundError:
-            continue
-        return True
-    return False
+    try:
+        return stat.S_ISREG(_upload_path(room_id).stat().st_mode)
+    except FileNotFoundError:
+        # Unavailable storage must not turn a pending upload into a failed one.
+        ROOM_EXTRACTED_DATA_DIR.stat()
+        return False
 
 
-def _recover_interrupted_rooms(connection: psycopg.Connection) -> None:
-    """Only the exclusive generator calls this, between jobs on its own session."""
+def _recover_interrupted_rooms(connection: psycopg.Connection) -> set[int]:
+    """Run between jobs while holding the exclusive generator session lock."""
+    interrupted = set()
     with connection.transaction():
         candidates = connection.execute(
             """
@@ -327,9 +191,13 @@ def _recover_interrupted_rooms(connection: psycopg.Connection) -> None:
         for room_id, status in candidates:
             if status == "generating":
                 message = "Room generation was interrupted. Please upload the room file again."
+                interrupted.add(room_id)
             else:
-                # Upload publication takes this same row lock.
-                if _has_room_source(room_id):
+                try:
+                    if _has_room_source(room_id):
+                        continue
+                except OSError:
+                    logger.exception("Cannot check storage for room_id=%s.", room_id)
                     continue
                 message = "Room upload was interrupted. Please upload the room file again."
             connection.execute(
@@ -340,79 +208,92 @@ def _recover_interrupted_rooms(connection: psycopg.Connection) -> None:
                 (message, room_id, status),
             )
             logger.warning("Recovering interrupted room_id=%s from %s to failed.", room_id, status)
+    return interrupted
 
 
-def _lock_upload_for_publication(connection: psycopg.Connection, room_id: int) -> None:
-    # Decoding may outlive the session. Check the original connection and row
-    # again before replacing a prepared file or moving the raw upload.
-    if not connection.execute(
-        "SELECT id FROM tracked_rooms WHERE id = %s AND room_status = 'generating' FOR UPDATE",
-        (room_id,),
-    ).fetchone():
-        raise RuntimeError(f"Room {room_id} is no longer being generated.")
+def _archive_upload(connection: psycopg.Connection, room_id: int, pending: set[int]) -> None:
+    """Retry a failed move independently of the committed generation outcome."""
+    pending.add(room_id)
+    try:
+        with connection.transaction():
+            # Publication of a replacement upload takes this same row lock.
+            row = connection.execute(
+                "SELECT room_status FROM tracked_rooms WHERE id = %s FOR UPDATE NOWAIT",
+                (room_id,),
+            ).fetchone()
+            if row and row[0] in ("ready", "stale", "done", "failed") and _has_room_source(room_id):
+                destination = FAILED_DIR if row[0] == "failed" else DONE_DIR
+                source = _upload_path(room_id)
+                source.replace(destination / source.name)
+    except (OSError, psycopg.errors.LockNotAvailable):
+        logger.warning("Deferring upload archive for room_id=%s.", room_id, exc_info=True)
+        return
+    pending.discard(room_id)
 
 
-def _claim_room_for_generation(
-    connection: psycopg.Connection, room_id: int, *, source_file: Path | None = None,
-) -> bool:
-    with connection.cursor() as cur:
-        cur.execute(
+def _pending_room_ids(connection: psycopg.Connection) -> Iterator[int]:
+    """Page past unavailable rooms without holding locks while another room builds."""
+    after = None
+    while True:
+        condition = "AND (created_at, id) > (%s, %s)" if after else ""
+        rows = connection.execute(
+            f"""
+            SELECT created_at, id FROM tracked_rooms
+            WHERE room_status = 'new' {condition}
+            ORDER BY created_at, id
+            LIMIT %s
+            """,
+            (*after, GENERATOR_BATCH_SIZE) if after else (GENERATOR_BATCH_SIZE,),
+        ).fetchall()
+        connection.commit()
+        for _, room_id in rows:
+            yield room_id
+        if len(rows) < GENERATOR_BATCH_SIZE:
+            return
+        after = rows[-1]
+
+
+def _claim_room_for_generation(connection: psycopg.Connection, room_id: int) -> bool:
+    with connection.transaction():
+        row = connection.execute(
             """
-            SELECT id
-            FROM tracked_rooms
-            WHERE id = %s
-              AND room_status = 'new'
+            SELECT id FROM tracked_rooms
+            WHERE id = %s AND room_status = 'new'
             FOR UPDATE SKIP LOCKED
             """,
-            (int(room_id),),
-        )
-        row = cur.fetchone()
-        if not row:
-            connection.commit()
+            (room_id,),
+        ).fetchone()
+        if not row or not _has_room_source(room_id):
             return False
-        if source_file is not None and (
-            not source_file.is_file()
-            or (source_file.suffix == ".json" and source_file.with_suffix(".archipelago").is_file())
-        ):
-            connection.commit()
-            return False
-        cur.execute(
-            """
-            UPDATE tracked_rooms
-            SET room_status = 'generating'
-            WHERE id = %s
-            """,
-            (int(room_id),),
+        connection.execute(
+            "UPDATE tracked_rooms SET room_status = 'generating' WHERE id = %s",
+            (room_id,),
         )
-    connection.commit()
     return True
 
 
-def _claim_next_generated_room(connection: psycopg.Connection) -> int | None:
-    for room_file in sorted(ROOM_EXTRACTED_DATA_DIR.glob("room_*.json")):
-        room_id = _extract_room_id_from_room_file(room_file)
-        if room_id is None:
-            continue
-        if _claim_room_for_generation(connection, room_id, source_file=room_file):
-            return room_id
-    connection.commit()
-    return None
+def _lock_generating_room(connection: psycopg.Connection, room_id: int) -> bool:
+    # Recheck after external work and after each independently committed write.
+    return connection.execute(
+        "SELECT id FROM tracked_rooms WHERE id = %s AND room_status = 'generating' FOR UPDATE",
+        (room_id,),
+    ).fetchone() is not None
 
 
-def _get_room_data(connection: psycopg.Connection, room_id: int) -> dict:
+def _get_room_data(connection: psycopg.Connection, room_id: int) -> dict | None:
     with connection.cursor() as cur:
         cur.execute(
             """
             SELECT id, tracker_link
             FROM tracked_rooms
-            WHERE id = %s
+            WHERE id = %s AND room_status = 'generating'
             """,
             (int(room_id),),
         )
         row = cur.fetchone()
 
     if not row:
-        raise RuntimeError(f"tracked_rooms row not found for id={room_id}")
+        return None
 
     return {
         "id": int(row[0]),
@@ -450,22 +331,6 @@ def _api_get_json(url: str, session: requests.Session | None = None) -> Any:
             url=url,
             status_code=int(response.status_code),
         ) from exc
-
-
-def _load_room_generation_payload(room_id: int) -> dict:
-    room_file_path = ROOM_EXTRACTED_DATA_DIR / f"room_{int(room_id)}.json"
-    try:
-        payload = json.loads(room_file_path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            f"Generation file '{room_file_path.name}' is missing for room_id={room_id}."
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Generation file '{room_file_path.name}' is not valid JSON.") from exc
-
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"Generation file '{room_file_path.name}' has invalid top-level payload.")
-    return payload
 
 
 def _extract_player_games_and_location_totals_from_room_payload(
@@ -617,29 +482,6 @@ def _validate_room_file_against_static_tracker(
         )
 
 
-def _parse_location_id_set(raw_value: object) -> list[int]:
-    if raw_value is None:
-        return []
-    if isinstance(raw_value, (list, tuple, set, frozenset)):
-        result: list[int] = []
-        for entry in raw_value:
-            try:
-                result.append(int(entry))
-            except (TypeError, ValueError):
-                continue
-        return result
-    if isinstance(raw_value, dict):
-        return _parse_location_id_set(raw_value.keys())
-    if isinstance(raw_value, str):
-        return [int(match.group(0)) for match in _LOCATION_SET_PATTERN.finditer(raw_value)]
-    if isinstance(raw_value, (int, float)):
-        try:
-            return [int(raw_value)]
-        except (TypeError, ValueError):
-            return []
-    return []
-
-
 def _build_room_rows_for_room(
     room_data: dict,
     payload: dict,
@@ -672,23 +514,23 @@ def _build_room_rows_for_room(
         try:
             slot_id = int(raw_slot_id)
         except (TypeError, ValueError) as exc:
-            raise RuntimeError(f"Invalid slot id '{raw_slot_id}' in room_{room_id}.json.") from exc
+            raise RuntimeError(f"Invalid slot id '{raw_slot_id}' in room_{room_id}.archipelago.") from exc
         if slot_id < 1 or isinstance(raw_slot_id, bool):
-            raise RuntimeError(f"Invalid slot id '{raw_slot_id}' in room_{room_id}.json.")
+            raise RuntimeError(f"Invalid slot id '{raw_slot_id}' in room_{room_id}.archipelago.")
         if not isinstance(slot_value, list) or len(slot_value) < 4:
-            raise RuntimeError(f"Invalid slot_info for slot {slot_id} in room_{room_id}.json.")
+            raise RuntimeError(f"Invalid slot_info for slot {slot_id} in room_{room_id}.archipelago.")
 
         slot_name = str(slot_value[0] or "").strip()
         slot_game = str(slot_value[1] or "").strip()
         try:
             slot_type = int(slot_value[2])
         except (TypeError, ValueError) as exc:
-            raise RuntimeError(f"Invalid slot type for slot {slot_id} in room_{room_id}.json.") from exc
+            raise RuntimeError(f"Invalid slot type for slot {slot_id} in room_{room_id}.archipelago.") from exc
 
         if not slot_name or not slot_game:
             if slot_type == 2:
-                raise RuntimeError(f"Missing ItemLink name/game for slot {slot_id} in room_{room_id}.json.")
-            logger.warning("Skipping slot id=%s due to empty slot name/game in room_%s.json.", slot_id, room_id)
+                raise RuntimeError(f"Missing ItemLink name/game for slot {slot_id} in room_{room_id}.archipelago.")
+            logger.warning("Skipping slot id=%s due to empty slot name/game in room_%s.archipelago.", slot_id, room_id)
             continue
 
         slot_to_game[slot_id] = slot_game
@@ -698,7 +540,7 @@ def _build_room_rows_for_room(
             itemlink_groups_by_slot[slot_id] = {"name": slot_name, "game": slot_game}
             raw_members = slot_value[3]
             if not isinstance(raw_members, list) or any(type(member) is not int or member < 1 for member in raw_members):
-                raise RuntimeError(f"Invalid group_members for ItemLink slot {slot_id} in room_{room_id}.json.")
+                raise RuntimeError(f"Invalid group_members for ItemLink slot {slot_id} in room_{room_id}.archipelago.")
             itemlink_members_by_slot[slot_id] = sorted(set(raw_members))
         else:
             logger.warning(
@@ -715,7 +557,7 @@ def _build_room_rows_for_room(
             if member is None or member["game"] != group_game:
                 raise RuntimeError(
                     f"Invalid member slot {member_slot_id} for ItemLink slot {group_slot_id} "
-                    f"in room_{room_id}.json: expected a player of game '{group_game}'."
+                    f"in room_{room_id}.archipelago: expected a player of game '{group_game}'."
                 )
 
     all_items_dict: dict[str, dict[int, str]] = {}
@@ -762,8 +604,8 @@ def _build_room_rows_for_room(
                 finder_slot_id = int(raw_finder_slot_id)
             except (TypeError, ValueError):
                 continue
-            for location_id in _parse_location_id_set(raw_location_ids):
-                key = (finder_slot_id, location_id)
+            for raw_location_id in raw_location_ids:
+                key = (finder_slot_id, int(raw_location_id))
                 if key not in sphere_by_finder_location:
                     sphere_by_finder_location[key] = sphere_index
 
@@ -779,7 +621,7 @@ def _build_room_rows_for_room(
         finder_game = str(slot_to_game.get(finder_slot_id) or "").strip()
         if not finder_game:
             raise RuntimeError(
-                f"Missing slot_info game mapping for finder slot {finder_slot_id} in room_{room_id}.json."
+                f"Missing slot_info game mapping for finder slot {finder_slot_id} in room_{room_id}.archipelago."
             )
 
         for raw_location_id, raw_location_data in raw_finder_locations.items():
@@ -787,7 +629,7 @@ def _build_room_rows_for_room(
                 location_id = int(raw_location_id)
             except (TypeError, ValueError):
                 continue
-            if not isinstance(raw_location_data, list) or len(raw_location_data) < 3:
+            if not isinstance(raw_location_data, (list, tuple)) or len(raw_location_data) < 3:
                 continue
 
             raw_item_id, raw_receiver_slot_id, raw_progression = (
@@ -801,13 +643,13 @@ def _build_room_rows_for_room(
                 progression = int(raw_progression)
             except (TypeError, ValueError) as exc:
                 raise RuntimeError(
-                    f"Invalid location entry for finder={finder_slot_id}, location={location_id} in room_{room_id}.json."
+                    f"Invalid location entry for finder={finder_slot_id}, location={location_id} in room_{room_id}.archipelago."
                 ) from exc
 
             sphere = sphere_by_finder_location.get((finder_slot_id, location_id))
             if sphere is None:
                 raise RuntimeError(
-                    f"No sphere mapping found for finder={finder_slot_id}, location={location_id} in room_{room_id}.json."
+                    f"No sphere mapping found for finder={finder_slot_id}, location={location_id} in room_{room_id}.archipelago."
                 )
 
             receiver_game = str(slot_to_game.get(receiver_slot_id) or finder_game).strip()
@@ -1183,233 +1025,150 @@ def _write_masterdata(
     )
 
 
-def _extract_room_id_from_room_file(room_file: Path) -> int | None:
-    match = re.fullmatch(r"room_(\d+)", room_file.stem)
-    if not match:
-        return None
-    return int(match.group(1))
-
-
 def _build_claimed_room(
     connection: psycopg.Connection,
     http_session: requests.Session,
     room_id: int,
-) -> None:
-    logger.info("Picked room id=%s with status='new'. Validating static tracker payload.", room_id)
-    room_start = time.perf_counter()
-    measurement = PERFORMANCE_METRICS.start_job(
-        "generate",
-        room_id=room_id,
-        trigger_source="backend",
-    )
-    for attempt in range(DEADLOCK_MAX_RETRIES + 1):
-        try:
-            with measurement.phase("load_room_data"):
-                room_data = _get_room_data(connection, room_id)
-                room_payload = _load_room_generation_payload(room_id)
-            with measurement.phase("static_tracker_validation"):
-                _validate_room_file_against_static_tracker(
-                    room_id,
-                    str(room_data.get("tracker_link") or ""),
-                    room_payload,
-                    http_session=http_session,
-                    connection=connection,
-                )
-            with measurement.phase("build_room_rows"):
-                room_rows, room_generation_data = _build_room_rows_for_room(room_data, room_payload)
-            with measurement.phase("refresh_reference_data"):
-                player_id_by_slot_id, item_entry_id_by_game_code, location_entry_id_by_game_code = (
-                    _refresh_room_reference_data(connection, room_id, room_generation_data)
-                )
-            with measurement.phase("copy_masterdata"):
-                _write_masterdata(
-                    connection,
-                    room_id,
-                    room_rows,
-                    player_id_by_slot_id,
-                    item_entry_id_by_game_code,
-                    location_entry_id_by_game_code,
-                )
-            with measurement.phase("set_ready_status"):
-                if not _set_room_status(connection, room_id, "ready", generation_error=None, expected_status="generating"):
-                    logger.info("Room id=%s left generation before completion.", room_id)
-                    measurement.finish("cancelled")
-                    return
-            logger.info(
-                "Wrote %s rows to room_items for room_id=%s from room_%s.json. "
-                "Status set to 'ready'.",
-                len(room_rows),
-                room_id,
-                room_id,
-            )
-            logger.info(
-                "Room total timing room_id=%s: %.2fs",
-                room_id,
-                time.perf_counter() - room_start,
-            )
-            measurement.finish("completed")
-            return
-        except psycopg.errors.DeadlockDetected as exc:
+    payload: dict,
+    measurement: JobMeasurement,
+) -> bool:
+    with measurement.phase("load_room_data"):
+        room_data = _get_room_data(connection, room_id)
+    if room_data is None:
+        connection.rollback()
+        return False
+    with measurement.phase("static_tracker_validation"):
+        _validate_room_file_against_static_tracker(
+            room_id, room_data["tracker_link"], payload, http_session=http_session, connection=connection,
+        )
+    with measurement.phase("build_room_rows"):
+        room_rows, generation_data = _build_room_rows_for_room(room_data, payload)
+    with measurement.phase("refresh_reference_data"):
+        if not _lock_generating_room(connection, room_id):
             connection.rollback()
-            if attempt >= DEADLOCK_MAX_RETRIES:
-                logger.exception(
-                    "Room generation deadlocked for room_id=%s after %s retries. Setting status to 'failed'.",
-                    room_id,
-                    DEADLOCK_MAX_RETRIES,
-                )
-                _set_room_status(
-                    connection,
-                    room_id,
-                    "failed",
-                    generation_error=_format_generation_error(exc),
-                    expected_status="generating",
-                )
-                measurement.finish("failed", exc)
-                return
-
-            retry_number = attempt + 1
-            retry_delay = (
-                intervals.GENERATOR_DEADLOCK_BASE.total_seconds() * (2 ** attempt)
-                + random.uniform(0.0, intervals.GENERATOR_DEADLOCK_JITTER.total_seconds())
-            )
-            logger.warning(
-                "Room generation deadlocked for room_id=%s. Retrying %s/%s in %.2fs.",
-                room_id,
-                retry_number,
-                DEADLOCK_MAX_RETRIES,
-                retry_delay,
-            )
-            with measurement.phase("deadlock_backoff"):
-                time.sleep(retry_delay)
-        except RoomTrackerMismatchError as exc:
+            return False
+        players, items, locations = _refresh_room_reference_data(connection, room_id, generation_data)
+    with measurement.phase("copy_masterdata"):
+        if not _lock_generating_room(connection, room_id):
             connection.rollback()
-            logger.warning("%s", exc.detail)
-            _set_room_status(
-                connection,
-                room_id,
-                "failed",
-                generation_error=exc.user_message,
-                expected_status="generating",
-            )
-            measurement.finish("failed", exc)
-            return
-        except Exception as exc:
-            connection.rollback()
-            logger.exception("Failed to create room tables for id=%s. Setting status to 'failed'.", room_id)
-            _set_room_status(
-                connection,
-                room_id,
-                "failed",
-                generation_error=_format_generation_error(exc),
-                expected_status="generating",
-            )
-            measurement.finish("failed", exc)
-            return
+            return False
+        _write_masterdata(connection, room_id, room_rows, players, items, locations)
+    with measurement.phase("set_ready_status"):
+        changed = _set_room_status(connection, room_id, "ready", expected_status="generating")
+    if changed:
+        logger.info("Wrote %s rows to room_items for room_id=%s. Status set to ready.", len(room_rows), room_id)
+    return changed
 
 
-def _process_pending_generated_rooms(
+def _generate_with_retries(
     connection: psycopg.Connection,
     http_session: requests.Session,
-    stop: threading.Event,
-) -> int:
-    processed = 0
-    while not stop.is_set():
-        room_id = _claim_next_generated_room(connection)
-        if room_id is None:
-            break
-        _build_claimed_room(connection, http_session, room_id)
-        processed += 1
-    return processed
+    room_id: int,
+    payload: dict,
+    measurement: JobMeasurement,
+) -> bool:
+    retries = 0
+    while True:
+        try:
+            return _build_claimed_room(connection, http_session, room_id, payload, measurement)
+        except psycopg.errors.DeadlockDetected:
+            if retries >= DEADLOCK_MAX_RETRIES:
+                raise
+            connection.rollback()
+        # Drop the failed attempt's traceback and row buffers before retrying.
+        delay = (
+            intervals.GENERATOR_DEADLOCK_BASE.total_seconds() * (2 ** retries)
+            + random.uniform(0.0, intervals.GENERATOR_DEADLOCK_JITTER.total_seconds())
+        )
+        retries += 1
+        logger.warning("Generation deadlock for room_id=%s. Retry %s/%s in %.2fs.",
+                       room_id, retries, DEADLOCK_MAX_RETRIES, delay)
+        with measurement.phase("deadlock_backoff"):
+            time.sleep(delay)
 
 
 def process_room_file(
     connection: psycopg.Connection,
     http_session: requests.Session,
-    archipelago_file: Path,
+    room_id: int,
+    pending_archives: set[int],
 ) -> bool:
-    room_id = _extract_room_id_from_room_file(archipelago_file)
-    if room_id is None:
-        logger.warning("Upload has no valid room filename: %s", archipelago_file.name)
-        _move_to_directory(archipelago_file, FAILED_DIR)
-        return True
-    if not _claim_room_for_generation(connection, room_id, source_file=archipelago_file):
+    if not _claim_room_for_generation(connection, room_id):
         return False
-    measurement = PERFORMANCE_METRICS.start_job(
-        "prepare_upload",
-        room_id=room_id,
-        trigger_source="backend",
-    )
+    measurement = PERFORMANCE_METRICS.start_job("prepare_upload", room_id=room_id, trigger_source="backend")
     try:
-        json_target = archipelago_file.with_suffix(".json")
         with measurement.phase("unpack_archipelago"):
-            data = return_data(archipelago_file)
-        with measurement.phase("write_room_json"):
-            with atomic_write(json_target) as f:
-                json.dump(data, f, indent=4, default=str)
-                _lock_upload_for_publication(connection, room_id)
-        with measurement.phase("move_upload"):
-            _move_to_directory(archipelago_file, DONE_DIR)
-        connection.commit()
-        print(f"[OK] {archipelago_file.name} -> {json_target.name}, moved to done/")
+            payload = decode_room(_upload_path(room_id).read_bytes())
         measurement.finish("completed")
+        measurement = PERFORMANCE_METRICS.start_job("generate", room_id=room_id, trigger_source="backend")
+        changed = _generate_with_retries(connection, http_session, room_id, payload, measurement)
     except Exception as exc:
         connection.rollback()
-        try:
-            _lock_upload_for_publication(connection, room_id)
-            _move_to_directory(archipelago_file, FAILED_DIR)
-        except OSError:
-            logger.exception("Could not archive failed upload for room_id=%s", room_id)
-        try:
-            _set_room_status(
-                connection,
-                room_id,
-                "failed",
-                generation_error=_format_generation_error(exc),
-                expected_status="generating",
-            )
-        except Exception:
-            connection.rollback()
-            logger.exception("Could not record upload preparation failure for room_id=%s", room_id)
-        measurement.finish("failed", exc)
-        raise
-    _build_claimed_room(connection, http_session, room_id)
+        if isinstance(exc, RoomTrackerMismatchError):
+            logger.warning("%s", exc.detail)
+            message = exc.user_message
+        else:
+            logger.exception("Failed to generate room_id=%s.", room_id)
+            message = _format_generation_error(exc)
+        changed = _set_room_status(connection, room_id, "failed", message, expected_status="generating")
+        if changed:
+            with measurement.phase("move_upload"):
+                _archive_upload(connection, room_id, pending_archives)
+        measurement.finish("failed" if changed else "cancelled", exc)
+        return True
+
+    # The ready commit is final. A filesystem failure must never retry the build.
+    if changed:
+        with measurement.phase("move_upload"):
+            _archive_upload(connection, room_id, pending_archives)
+    measurement.finish("completed" if changed else "cancelled")
     return True
+
+
+def _consume_uploads(connection: psycopg.Connection, http_session: requests.Session, stop: threading.Event) -> None:
+    # Only on acquiring ownership: a previous worker may have stopped between
+    # a status commit and its file move. Never discover jobs from filenames.
+    pending_archives = set()
+    for source in ROOM_EXTRACTED_DATA_DIR.glob("room_*.archipelago"):
+        match = re.fullmatch(r"room_([1-9][0-9]{0,18})", source.stem)
+        if match and int(match[1]) <= 2**63 - 1:
+            pending_archives.add(int(match[1]))
+    def recover() -> float:
+        pending_archives.update(_recover_interrupted_rooms(connection))
+        for pending_id in tuple(pending_archives):
+            if stop.is_set():
+                break
+            _archive_upload(connection, pending_id, pending_archives)
+        return time.monotonic() + intervals.GENERATOR_RECOVERY_INTERVAL.total_seconds()
+
+    next_recovery = 0.0
+    while not stop.is_set():
+        if time.monotonic() >= next_recovery:
+            next_recovery = recover()
+        processed = False
+        for room_id in _pending_room_ids(connection):
+            if stop.is_set():
+                return
+            try:
+                if process_room_file(connection, http_session, room_id, pending_archives):
+                    processed = True
+            except OSError:
+                logger.exception("Cannot inspect upload for room_id=%s.", room_id)
+            if time.monotonic() >= next_recovery:
+                # Keep the page cursor even when the first candidates are unavailable.
+                next_recovery = recover()
+        if not processed:
+            stop.wait(intervals.GENERATOR_POLL_INTERVAL.total_seconds())
 
 
 def run_forever() -> None:
     stop = worker_runtime.shutdown_event()
     _ensure_directories()
-    database_url = get_database_url()
-
-    def consume(connection: psycopg.Connection) -> None:
-        next_recovery = 0.0
-        while not stop.is_set():
-            if time.monotonic() >= next_recovery:
-                _recover_interrupted_rooms(connection)
-                next_recovery = time.monotonic() + intervals.GENERATOR_RECOVERY_INTERVAL.total_seconds()
-            processed_any = False
-            for room_file in sorted(ROOM_EXTRACTED_DATA_DIR.glob("*.archipelago")):
-                if stop.is_set():
-                    return
-                try:
-                    if process_room_file(connection, http_session, room_file):
-                        processed_any = True
-                except Exception:
-                    connection.rollback()
-                    logger.exception("Failed to process upload %s.", room_file.name)
-
-            try:
-                if _process_pending_generated_rooms(connection, http_session, stop):
-                    processed_any = True
-            except Exception:
-                connection.rollback()
-                logger.exception("Failed while processing pending generated room JSON files.")
-
-            if not processed_any:
-                stop.wait(intervals.GENERATOR_POLL_INTERVAL.total_seconds())
-
     with requests.Session() as http_session:
-        worker_runtime.run_worker(database_url, GENERATOR_WORKER_LOCK_NAME, stop, consume, wait_for_owner=True)
+        def consume(connection: psycopg.Connection) -> None:
+            _consume_uploads(connection, http_session, stop)
+
+        worker_runtime.run_worker(get_database_url(), GENERATOR_WORKER_LOCK_NAME, stop, consume, wait_for_owner=True)
 
 
 if __name__ == "__main__":

@@ -56,16 +56,17 @@ normalized and checked against the allowlisted HTTPS hosts. Public rooms can be
 resolved from tracker input. Link-only rooms require a direct room link; private
 rooms require room-admin access.
 
-New-room creation requires login and room-creation permission. Both failed-room
-retry paths require existing room-admin membership before reading uploads or
-changing files/status. The dedicated retry flow can replace the tracker link.
+New-room creation requires login and room-creation permission. Room admins
+can retry their failed rooms even when they cannot create new rooms. Both
+retry paths verify room-admin membership before reading uploads or changing
+files or status. The dedicated retry flow can replace the tracker link.
 Both paths use the same upload reader after their eligibility checks. Request
 size is limited to 400 MiB and the selected `.archipelago` data to 100 MiB.
 ZIP processing reads the first eligible archive entry, enforces entry, size and
 compression limits and rejects encrypted entries. New rooms are resolved by
 their created seed. Publication locks the matching room row, writes the upload
-through a same-directory temporary file and removes stale prepared JSON before
-committing the queued state. Retries recheck `failed` after acquiring the lock,
+through a same-directory temporary file and publishes the complete
+`room_<id>.archipelago` atomically. Retries recheck `failed` after acquiring the lock,
 so concurrent submissions cannot replace an already accepted retry. Failed
 initial publication marks only a still-`new` room as failed.
 

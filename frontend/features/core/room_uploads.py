@@ -21,7 +21,6 @@ def store_room_upload(directory: Path, room_id: int, data: bytes) -> None:
     destination = directory / f"room_{int(room_id)}.archipelago"
     with atomic_write(destination, binary=True) as stream:
         stream.write(data)
-    destination.with_suffix(".json").unlink(missing_ok=True)
 
 
 def _rewind_stream_if_possible(source) -> None:

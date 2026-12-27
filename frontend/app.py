@@ -54,6 +54,9 @@ request_hooks.register(app)
 
 
 LINK_ONLY_ROOM_DASHBOARD_MESSAGE = "This room is locked. Please use the direct room link."
+ROOM_CREATION_DENIED_MESSAGE = (
+    "Your account does not have permission to create new rooms. Please contact an administrator."
+)
 
 
 # Small helpers used by the routes below.
@@ -356,11 +359,7 @@ def open_tracker_room():
     user_id = str(user.get("id") or "").strip()
     if not rooms.can_user_create_room(user_id):
         return pages.render_dashboard(
-            message=(
-                "Room is not created yet. "
-                "Only whitelisted users can create rooms at the moment. "
-                "To get whitelisted, contact Tone94 on Discord. "
-            ),
+            message=ROOM_CREATION_DENIED_MESSAGE,
             tracker_link_value=tracker_link,
         )
 
@@ -432,13 +431,9 @@ def create_tracker_room():
             message="Failed room not found or no admin access.",
             tracker_link_value=tracker_link,
         )
-    if not rooms.can_user_create_room(created_by):
+    if retry_failed_room_id == 0 and not rooms.can_user_create_room(created_by):
         return pages.render_dashboard(
-            message=(
-                "Room is not created yet. "
-                "Only whitelisted users can create rooms at the moment. "
-                "To get whitelisted, contact Tone94 on Discord. "
-            ),
+            message=ROOM_CREATION_DENIED_MESSAGE,
             tracker_link_value=tracker_link,
         )
     uploaded_room_file = request.files.get("room_file")
@@ -600,11 +595,8 @@ def delete_failed_tracker_room():
 
     try:
         archipelago_path = ROOM_EXTRACTED_DATA_DIR / f"room_{room_id_value}.archipelago"
-        json_path = ROOM_EXTRACTED_DATA_DIR / f"room_{room_id_value}.json"
         if archipelago_path.exists():
             archipelago_path.unlink()
-        if json_path.exists():
-            json_path.unlink()
     except OSError:
         logger.warning("Failed to remove extracted room files for deleted room_id=%s", room_id_value, exc_info=True)
 

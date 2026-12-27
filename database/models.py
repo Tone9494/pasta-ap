@@ -169,6 +169,7 @@ class TrackerRoomPlayer(Base):
     __table_args__ = (
         UniqueConstraint("room_id", "player_slot_id", name="uq_room_players_room_slot_id"),
         UniqueConstraint("room_id", "id", name="uq_room_players_room_id_id"),
+        Index("idx_room_players_datapackage_id", "datapackage_id"),
     )
 
     id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=True)
@@ -187,7 +188,6 @@ class TrackerRoomPlayer(Base):
         Integer,
         ForeignKey("fact_datapackages.id", ondelete="RESTRICT"),
         nullable=False,
-        index=True,
     )
     is_claimable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     claimed_by_discord_id: Mapped[str | None] = mapped_column(
@@ -218,6 +218,8 @@ class RoomItem(Base):
         Index("idx_shared_room_items_receiver", "room_id", "receiver_player_id"),
         Index("idx_shared_room_items_item", "room_id", "item_entry_id"),
         Index("idx_shared_room_items_location", "room_id", "location_entry_id"),
+        Index("idx_room_items_item_entry_id", "item_entry_id"),
+        Index("idx_room_items_location_entry_id", "location_entry_id"),
         Index("idx_shared_room_items_pending", "room_id", "location_entry_id", "finder_player_id",
               postgresql_where=text("check_status IS DISTINCT FROM 'Checked'")),
         Index("idx_shared_room_items_missing_progression", "room_id", "receiver_player_id", "sphere",

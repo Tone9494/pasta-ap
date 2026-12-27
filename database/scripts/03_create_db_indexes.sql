@@ -37,6 +37,9 @@ ON public.fact_datapackage_entries (entry_kind, entry_text);
 CREATE INDEX IF NOT EXISTS idx_room_players_room_id
 ON public.room_players (room_id);
 
+CREATE INDEX IF NOT EXISTS idx_room_players_datapackage_id
+ON public.room_players (datapackage_id);
+
 CREATE INDEX IF NOT EXISTS idx_room_players_room_activity
 ON public.room_players (room_id, last_tracker_activity_at DESC);
 
@@ -111,6 +114,8 @@ CREATE INDEX IF NOT EXISTS idx_shared_room_items_finder ON public.room_items (ro
 CREATE INDEX IF NOT EXISTS idx_shared_room_items_receiver ON public.room_items (room_id, receiver_player_id);
 CREATE INDEX IF NOT EXISTS idx_shared_room_items_item ON public.room_items (room_id, item_entry_id);
 CREATE INDEX IF NOT EXISTS idx_shared_room_items_location ON public.room_items (room_id, location_entry_id);
+CREATE INDEX IF NOT EXISTS idx_room_items_item_entry_id ON public.room_items (item_entry_id);
+CREATE INDEX IF NOT EXISTS idx_room_items_location_entry_id ON public.room_items (location_entry_id);
 CREATE INDEX IF NOT EXISTS idx_shared_room_items_pending
     ON public.room_items (room_id, location_entry_id, finder_player_id)
     WHERE check_status IS DISTINCT FROM 'Checked';

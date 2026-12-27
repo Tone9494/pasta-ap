@@ -17,6 +17,13 @@ scripts `01` through `04` in `database/scripts/`.
 
 ## Job records
 
+`prepare_upload` measures reading, decoding and normalizing the original
+upload in `unpack_archipelago`. `generate` measures tracker validation, row
+construction, database writes and status publication. Retries reuse the
+decoded payload and accumulate phase times in the same job. `move_upload`
+measures the initial archive attempt in the job that committed the outcome.
+An archive retry does not start a new generation job.
+
 For `cheesy_sync`, the frontend records `manual` for a button request and
 `admin_open` for work requested on opening an admin page. Requests that join
 pending work do not queue another job. Timed worker executions use

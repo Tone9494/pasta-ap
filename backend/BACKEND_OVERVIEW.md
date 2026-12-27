@@ -10,7 +10,8 @@ checks, sends releases, synchronizes claims and archives rooms.
 | --- | --- |
 | `main.py` | Refresh scheduling, release queue, cleanup and helper process management. |
 | `worker_runtime.py` | Shutdown signals, PostgreSQL session ownership and reconnection. |
-| `Generate_Room_Data.py` | Upload decoding, tracker validation, reference data and shared check writes. |
+| `Generate_Room_Data.py` | Upload processing, tracker validation, reference data and shared check writes. |
+| `archipelago_decoder.py` | Bounded decompression, restricted multidata decoding and in-memory room normalization. |
 | `archi_client.py` | WebSocket connection and `LocationChecks` delivery for a finder slot. |
 | `cheesy_sync.py` | Independent CheesyTracker claim synchronization. |
 | `../shared/trackers.py` | Shared tracker host checks and backend URL helpers. |
@@ -89,33 +90,43 @@ Frontend input handling is described in
 
 ## Room generation
 
-The generator polls `room_extracted_data/` every two seconds when idle. It creates
-this directory and its `done/` and `failed/` subdirectories.
+The generator creates `room_extracted_data/` and its `done/` and `failed/`
+subdirectories. The frontend publishes complete original uploads in this shared
+directory. PostgreSQL determines which rooms are eligible.
 
-1. Derive the room ID from the filename and claim a matching `new` room with
-   `FOR UPDATE SKIP LOCKED`, committing `generating` before reading the upload.
-   The source must still exist while the row is locked. Prepared JSON uses the
-   same claim operation and is eligible only when no raw upload exists.
-2. Decode `.archipelago` uploads using zlib output bounded to a fixed 256 MiB
-   and a restricted unpickler permitting the required `NetUtils` types, sets, frozensets and
-   `collections.Counter`. Empty, corrupt, truncated or oversized compressed
-   input and multidata format versions greater than 3 are rejected before
-   unpickling. The unpacked limit bounds raw bytes, not JSON or Python memory.
-3. Write `room_<id>.json` with `slot_info`, `locations`, `spheres` and `datapackage`
-   to a temporary file in the same directory, flush and sync it, then atomically
-   replace the destination. Move successfully decoded uploads to `done/`.
-4. Load the prepared JSON once per build attempt and compare each claimable
-   player's game and location total with the static tracker. Mismatches set
-   `failed` and record an English upload error.
-5. Prepare rows from that same payload and refresh reference data. Create players
-   through a shared insert helper and write checks into `room_items` with
-   PostgreSQL `COPY`, including `room_id` on every row. Normal slots have no
-   initial alias and are claimable; ItemLink groups use their name as the alias
-   and are not claimable.
-6. Set `ready`, publish a view revision and schedule the first
-   automatic refresh two minutes after generation.
+1. Select `new` rooms in pages of 50 ordered by `created_at, id`. Advance past
+   the last pair on each page, including locked rooms and missing uploads.
+   An empty poll uses one queue query. The idle wait is two seconds.
+2. Lock one still-new room with `FOR UPDATE SKIP LOCKED`. Check for the regular
+   file `room_<id>.archipelago` under that lock and commit `generating` before
+   reading it.
+3. Decode once with `archipelago_decoder.decode_room()`. The zlib output limit
+   is 256 MiB. Empty, corrupt, truncated or oversized input and format versions
+   above 3 fail before unpickling. The restricted loader permits the required
+   `NetUtils` types, sets, frozensets and `collections.Counter`.
+4. Compare each claimable player's game and location total with the static
+   tracker. Use the same in-memory payload to construct rows, refresh reference
+   data and write checks with PostgreSQL `COPY`, including `room_id` on every row.
+   Normal slots have no initial alias. ItemLink groups use their name as the alias.
+5. Commit `ready`, publish one view revision and schedule the first automatic
+   refresh two minutes after generation. Archive the original upload in `done/`.
 
-Slot type 1 is claimable; type 2 is an ItemLink group stored as non-claimable.
+The decoder requires the first five positional fields of a serialized
+`NetUtils.Hint`. Missing trailing fields use defaults. Fields beyond the ten
+known positions are ignored after restricted decoding. Unknown pickle globals
+are rejected even inside unused fields. Hints are excluded from generation data.
+
+The decoder normalizes slots and ItemLink member sequences, validates location
+entries and sphere collections, and reuses the decoded location and datapackage
+dictionaries. Row construction accepts native tuples and lists for location values.
+
+The decoder ignores individual `None` entries inside a finder's sphere location
+collection. A sphere with no remaining IDs keeps its position. Invalid location
+IDs and checks without a sphere mapping fail generation. If the upload lacks the
+`spheres` field, preparation fails with the message “This Archipelago file is
+too old. It does not contain sphere data.” Hint length does not affect this check.
+
+Slot type 1 is claimable. Type 2 is an ItemLink group stored as non-claimable.
 The generator reads each group's `group_members` list, resolves its slot IDs to
 the newly inserted global `room_players.id` values and stores unique pairs in
 `room_itemlink_members.group_player_id` and `member_player_id`. Each member must
@@ -137,27 +148,27 @@ reference-data transaction. Reference data, room rows and status publication
 have separate commits; the entire build is not one transaction. The database
 schema contains the shared check table, indexes and resolved view.
 
-Preparation failures attempt to move the owned upload to `failed/` before
-publishing the failure. That status update applies only while the room is
-`generating`; it cannot overwrite a deletion request or a ready room. Unclaimed
-files are left untouched and do not start preparation measurements. A scan with
-no claimed work uses the normal idle delay.
-
-Build failures set `failed` and `generation_error`. Deadlocks roll back the current
-transaction and retry the build up to three times with exponential backoff and
-jitter. The room remains `generating` during retries.
+Preparation and build failures set `failed` and `generation_error` only while
+the room is `generating`. The worker locks and rechecks the room before writing
+reference data and again before writing checks. A deletion request cancels the
+remaining work. Deadlocks roll back the current transaction and retry the build
+up to three times with exponential backoff and jitter. The worker reuses the
+decoded payload and revalidates the tracker on each attempt.
 
 The exclusive generator checks for interrupted work on acquiring its session
 lock and at one-minute intervals between jobs. It skips locked room rows.
 An abandoned `generating` room becomes `failed`. A `new` room at least ten
-minutes old becomes `failed` only if both the raw upload and prepared JSON are
-absent while the generator holds the room row lock. Recovery preserves files
-and partial data. A room admin can retry by uploading the file again.
+minutes old becomes `failed` when its original upload is missing under the row
+lock. Storage access errors defer this check. A room admin can retry by uploading
+the file again.
 
-The generator rechecks the original database session and locks the generating
-room before publishing prepared data or moving an upload. Status publication
-requires the room to remain `generating`. Only a successful transition to
-`ready` initializes the refresh schedule and advances the view revision.
+After the status commit, the worker locks the row again before atomically moving
+the original to `done/` for `ready`, `stale` or `done`, or to `failed/` for
+`failed`. A new upload in state `new` stays in the queue. A failed move or busy
+row is retried during recovery without changing the room status or revision.
+Each new generator session inspects remaining original filenames once to recover
+interrupted moves. Regular polls query the database and recovery retries only
+pending moves.
 
 ## Data and states
 

@@ -63,8 +63,8 @@ and timed Cheesy synchronization. Manual requests and Cheesy synchronization
 on opening the admin pages remain active.
 The generator limits decompressed multidata to 256 MiB before unpickling.
 This fixed limit is separate from the 100 MiB
-selected-upload and 400 MiB HTTP request limits. It does not limit the size of
-prepared JSON or the total memory used by decoded Python objects.
+selected-upload and 400 MiB HTTP request limits. Decoded Python objects may
+require more memory than the decompressed input.
 Performance settings and their defaults are described in
 [Performance observability](PERFORMANCE_OBSERVABILITY.md).
 
@@ -112,8 +112,11 @@ python backend/main.py
 ```
 
 The backend starts its generator and Cheesy helpers itself. Run exactly one
-main refresh worker per database. It creates `room_extracted_data/` and its
-working subdirectories for uploads and prepared room data.
+main refresh worker per database. The frontend and generator must share
+`room_extracted_data/`. The generator polls PostgreSQL for new rooms, reads
+`room_<id>.archipelago` directly into memory and archives the original in
+`done/` or `failed/` after the room status commits. Keep these directories
+on the same filesystem for atomic moves.
 
 ## Deployment
 

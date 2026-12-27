@@ -62,8 +62,9 @@ storage, generation and writes are specified in
 references. Check IDs may repeat across rooms; the primary key is `(room_id,id)`.
 New IDs use a shared BIGINT identity sequence. Finder and receiver have composite
 foreign keys to `room_players(room_id,id)` with `ON DELETE CASCADE`; item/location
-references use `ON DELETE RESTRICT`. All nine secondary indexes start with
-`room_id`. The metadata index keys `(room_id, sphere, check_status, progression)`
+references use `ON DELETE RESTRICT`. The room-specific item and location indexes
+start with `room_id` and complement the single-column reference indexes.
+The metadata index keys `(room_id, sphere, check_status, progression)`
 and includes `finder_player_id` and `receiver_player_id` to cover sphere counts
 and player filter options. Room deletion removes its check rows before its
 players. Repeated deletions and updates rely on ordinary PostgreSQL autovacuum
