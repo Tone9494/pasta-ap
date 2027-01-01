@@ -57,6 +57,12 @@
       letter-spacing: 0.03em;
       white-space: nowrap;
     }
+    .maintenance-banner {
+      padding: 10px 16px;
+      background: #fbbf24;
+      color: #111827;
+      text-align: center;
+    }
     .topbar-right {
       justify-self: end;
       display: flex;
@@ -156,6 +162,11 @@
       </div>
     </div>
   </header>
+  {% if g.maintenance_bypass %}
+  <div class="maintenance-banner" role="status">
+    <strong>Maintenance mode is active.</strong> Other users see the maintenance page.
+  </div>
+  {% endif %}
 
   <main class="content-wrap{% if room_live_config is defined %} room-shell{% endif %}">
     {% block content %}{% endblock %}

@@ -44,23 +44,27 @@ def inject_template_context():
     return {"current_user": get_user(), "csrf_token": get_csrf_token()}
 
 
-def get_active_maintenance_options() -> dict[str, object] | None:
+def get_active_maintenance_options(*, viewer_id: str = "") -> dict[str, object] | None:
     with session_scope() as db_session:
-        row = db_session.execute(
+        rows = db_session.execute(
             text(
                 """
-                SELECT maintenance_finish_time, maintenance_reason
+                SELECT maintenance_finish_time, maintenance_reason, superuser
                 FROM website_options
                 WHERE maintenance = TRUE
-                LIMIT 1
+                LIMIT 2
                 """
             )
-        ).mappings().first()
+        ).mappings().all()
 
-    if not row:
+    if not rows:
         return None
 
+    # An ambiguous maintenance configuration must never grant access at random.
+    row = rows[0]
+    superuser = (row.get("superuser") or "").strip()
     return {
+        "is_superuser": len(rows) == 1 and bool(superuser) and viewer_id == superuser,
         "maintenance_finish_time": row.get("maintenance_finish_time"),
         "maintenance_reason": (row.get("maintenance_reason") or "").strip(),
     }

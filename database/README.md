@@ -39,7 +39,7 @@ privileges used by the application.
 | `discord_users` | Discord ID, global name, username and room-creation permission. |
 | `tracked_rooms` | Seed, tracker link, creator, name, creation time and lifecycle status. |
 | `tracked_rooms_done` | Independent archive with `done_at` and `total_checks`, without primary/foreign/unique/check constraints. |
-| `website_options` | Maintenance flag, finish time, reason and a superuser ID field. |
+| `website_options` | Maintenance flag, finish time and reason. When exactly one row has `maintenance = TRUE`, its nonempty `superuser` Discord ID grants [maintenance access](../frontend/features/core/CORE.md#maintenance-access) with normal room permissions. |
 | `room_followers` | Per-room follow and admin membership. |
 | `room_options` | View revision, presentation/visibility, synchronization requests, scheduling, release settings and Cheesy tracker identity. |
 | `room_players` | Numeric slots, aliases, games, datapackages, claim ownership, tracker counters/activity and inclusive sphere limits. |

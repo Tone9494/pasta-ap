@@ -280,6 +280,12 @@ def callback():
 
     user = user_res.json()
 
+    # Check the identity returned by Discord, even when the session already has a user.
+    maintenance = pages.get_active_maintenance_options(viewer_id=str(user.get("id") or "").strip())
+    if maintenance is not None and not maintenance.get("is_superuser"):
+        session.clear()
+        return redirect(url_for("maintenance"))
+
     rooms.upsert_discord_user(user)
 
     session["user"] = {

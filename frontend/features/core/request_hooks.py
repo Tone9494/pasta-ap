@@ -41,11 +41,14 @@ def begin_performance_request_measurement():
 
 def redirect_during_maintenance():
     endpoint = request.endpoint or ""
-    if endpoint in {"static", "maintenance"}:
+    if endpoint in {"static", "maintenance", "login", "callback", "logout"}:
         return None
 
-    maintenance_options = pages.get_active_maintenance_options()
+    maintenance_options = pages.get_active_maintenance_options(viewer_id=pages.get_viewer_id())
     if maintenance_options is None:
+        return None
+    if maintenance_options.get("is_superuser"):
+        g.maintenance_bypass = True
         return None
 
     if request.method in {"GET", "HEAD"}:

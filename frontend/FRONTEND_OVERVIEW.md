@@ -45,6 +45,11 @@ for setup, and the [project overview](../README.md) for component links.
 
 ## Dashboard, uploads and access
 
+During maintenance, the configured Discord superuser can sign in and use
+the site with their regular permissions. A banner indicates that maintenance
+is active. Other visitors see the maintenance page. See
+[Maintenance access](features/core/CORE.md#maintenance-access) for details.
+
 The Help page at `/help` provides an English guide with User and Creator/Admin
 sections covering room access, slot claims, filters, check markings, room
 creation, administration, roundup and releases. The introduction links to the

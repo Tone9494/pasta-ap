@@ -95,14 +95,30 @@ Form actions submit the token in their form data; live-update POSTs use
 `X-CSRF-Token`.
 
 `pages.render_dashboard` loads the signed-in user's followed rooms.
-`pages.get_active_maintenance_options` reads `website_options`; when maintenance
-is enabled, the request hook in `request_hooks.py` redirects normal pages to
-`/maintenance`, where the finish time and reason are displayed.
 
 `request_hooks.register(app)` installs the performance start hook and the
 maintenance redirect in that order, followed by response and
 teardown measurement hooks. `app.py` registers the template context processor
 and upload-size error handler directly.
+
+### Maintenance access
+
+For each application request, `pages.get_active_maintenance_options` checks
+`website_options` for active maintenance. Exactly one active row with a nonempty
+`superuser` matching the signed-in Discord ID allows the request through.
+The check uses the same query as the maintenance notice. The session stores
+no maintenance privilege. The request hook sets `g.maintenance_bypass` for
+the banner. Room permissions and CSRF checks still apply to all actions.
+
+During maintenance, other requests redirect to `/maintenance` before the route
+runs. GET and HEAD use HTTP 302. Other methods use HTTP 303. The maintenance
+page displays the finish time and reason. Static files, the maintenance page,
+Discord login, the OAuth callback and logout remain available.
+
+After Discord verifies the account, the callback checks the returned ID
+against the active maintenance settings before saving the user. A denied
+login clears the session and redirects to the maintenance page. Logout
+requires a valid CSRF token.
 
 ## Tracker validation
 
