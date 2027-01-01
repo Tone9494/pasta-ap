@@ -113,6 +113,15 @@ BEGIN
             CHECK (auto_refresh_no_change_count BETWEEN 0 AND 5);
     END IF;
 
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.room_options'::regclass AND conname = 'ck_room_options_in_logic_visibility'
+    ) THEN
+        ALTER TABLE public.room_options
+            ADD CONSTRAINT ck_room_options_in_logic_visibility
+            CHECK (in_logic_visibility IN ('disabled', 'highlight_only', 'show_all_in_logic'));
+    END IF;
+
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_room_options_user_summary_mode') THEN
         ALTER TABLE public.room_options
             ADD CONSTRAINT ck_room_options_user_summary_mode

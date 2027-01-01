@@ -329,8 +329,8 @@ def reset_failed_room_for_retry_with_new_tracker_link(
         db_session.execute(
             text(
                 """
-                INSERT INTO room_options (room_id, tracker_uid, request_update, minimal_sphere_shown, show_column_progression, show_column_receiver, show_column_item, is_private)
-                VALUES (:room_id, :tracker_uid, FALSE, 1, FALSE, FALSE, FALSE, FALSE)
+                INSERT INTO room_options (room_id, tracker_uid, request_update, in_logic_visibility)
+                VALUES (:room_id, :tracker_uid, FALSE, 'disabled')
                 ON CONFLICT (room_id) DO UPDATE
                     SET tracker_uid = EXCLUDED.tracker_uid
                 """

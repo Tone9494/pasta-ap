@@ -11,6 +11,24 @@
     const clamp = (value) => Math.max(1, Math.min(Number(maxInput.max) || 1, value));
     let lastMin = clamp(number(minInput.value, 1));
     let lastMax = clamp(number(maxInput.value, Number(maxInput.max) || 1));
+    const container = minInput.closest(".sphere-range-inline");
+
+    function markCurrentSphere(current) {
+      const track = container.querySelector(".range-track");
+      if (!track) return;
+      const bound = Number(maxInput.max);
+      const label = container.querySelector(".range-wrap > span");
+      track.querySelector(".range-current-sphere")?.remove();
+      label.textContent = "Sphere Range";
+      if (!current || current >= bound) return;
+      label.textContent = "Current Sphere " + current;
+      const marker = document.createElement("span");
+      marker.className = "range-current-sphere";
+      const fraction = (current - 1) / (bound - 1);
+      const thumbSize = parseFloat(getComputedStyle(track).getPropertyValue("--slider-thumb-size")) + 2;
+      marker.style.left = "calc(" + (fraction * 100) + "% + " + ((0.5 - fraction) * thumbSize - 1) + "px)";
+      track.append(marker);
+    }
 
     function syncRanges() {
       const low = document.getElementById("sphere-min-range");
@@ -62,11 +80,11 @@
       form.querySelectorAll(".range-track input").forEach(input => input.classList.remove("active"));
     });
     normalize("", false);
+    markCurrentSphere(Number(container.dataset.currentSphere));
     const controller = {
-      update: function (bound, low, high, preserveInput) {
+      update: function (bound, low, high, preserveInput, current) {
         bound = Math.max(1, Number(bound) || 1);
         minInput.max = maxInput.max = String(bound);
-        const container = minInput.closest(".sphere-range-inline");
         let wrap = container.querySelector(".range-wrap");
         if (bound > 1 && !wrap) {
           wrap = document.createElement("div");
@@ -79,6 +97,7 @@
           wrap = null;
         }
         if (wrap) wrap.querySelectorAll("input").forEach(input => { input.max = String(bound); });
+        markCurrentSphere(current);
         if (!preserveInput) {
           minInput.value = String(low || 1);
           maxInput.value = String(high || bound);
@@ -184,6 +203,17 @@
       if (!element.isEqualNode(Object.assign(candidate, { id: id }))) element.innerHTML = html;
     }
 
+    function updateOpenCounts(showLogic) {
+      const counts = document.querySelector(".open-check-counts");
+      if (!counts) return;
+      const body = document.getElementById("room-open-rows");
+      const logic = counts.querySelector("[data-logic-count-group]");
+      if (showLogic !== undefined) logic.hidden = !showLogic;
+      counts.querySelector("[data-open-count]").textContent = body.querySelectorAll("tr[data-row-id]").length;
+      logic.querySelector("[data-logic-count]").textContent = logic.hidden
+        ? "" : body.querySelectorAll('.logic-dot[role="img"]').length;
+    }
+
     function updateRows(html, headHtml) {
       const body = document.getElementById("room-open-rows");
       const incoming = document.createElement("tbody");
@@ -224,7 +254,7 @@
 
     function updateFilterOptions(payload, preserveInput) {
       const choices = payload.filter_options || {};
-      const panel = form.querySelector(".finder-panel");
+      const panel = form.querySelector("#finder-slots");
       const mine = new Set(payload.claimed_slots || []);
       const selected = new Set(config.filters.live_finders);
       const current = new Map(Array.from(panel.querySelectorAll("input[name='filter_finder']")).map(input => [input.value, input]));
@@ -255,7 +285,24 @@
         progression = form.querySelector(".progression-popout");
       }
       if (progression) progression.parentElement.style.display = payload.show_progression_filter ? "" : "none";
-      if (ranges) ranges.update(payload.sphere_max_bound, payload.sphere_min, payload.sphere_max, preserveInput);
+      if (config.view === "user_all") {
+        let toggle = form.querySelector(".logic-toggle");
+        if (!payload.show_logic) {
+          toggle?.remove();
+        } else if (!toggle) {
+          toggle = document.createElement("label");
+          toggle.className = "logic-toggle";
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.name = "filter_logic";
+          checkbox.value = "in";
+          checkbox.checked = payload.filter_logic === "in";
+          toggle.append(checkbox, document.createTextNode(" In Logic Only"));
+          form.querySelector(".quick-slot-filter[data-slot-filter='all']").after(toggle);
+        }
+        config.filters.filter_logic = payload.filter_logic;
+      }
+      if (ranges) ranges.update(payload.sphere_max_bound, payload.sphere_min, payload.sphere_max, preserveInput, payload.current_sphere);
     }
 
     function apply(payload) {
@@ -267,24 +314,12 @@
       replaceRegion("room-heading", fragments.heading);
       replaceRegion("room-summary-region", fragments.summary);
       replaceRegion("room-limit-region", fragments.limit);
-      document.body.style.setProperty("--room-summary-space", payload.show_summary ? "320px" : "0px");
-      let warning = document.querySelector("[data-summary-hidden-warning]");
-      if (!warning && payload.show_summary) {
-        warning = document.createElement("div");
-        warning.className = "summary-hidden-warning";
-        warning.dataset.summaryHiddenWarning = "";
-        warning.append(document.createTextNode("Summary is hidden because the screen is too narrow."));
-        const dismiss = document.createElement("button");
-        dismiss.type = "button";
-        dismiss.textContent = "Dismiss";
-        dismiss.onclick = () => warning.classList.add("is-dismissed");
-        warning.append(dismiss);
-        document.querySelector(".content-wrap").prepend(warning);
-      }
-      if (warning) warning.style.display = payload.show_summary ? "" : "none";
       updateFilterOptions(payload, preserveInput);
       updateRows(fragments.rows, fragments.head);
-      document.dispatchEvent(new CustomEvent("room-live-updated", { detail: { preserveInput: preserveInput } }));
+      updateOpenCounts(payload.show_logic);
+      document.dispatchEvent(new CustomEvent("room-live-updated", {
+        detail: { preserveInput, slotGroups: payload.slot_groups },
+      }));
       if (!preserveInput) appliedFormKey = serializeForm();
     }
 
@@ -386,6 +421,7 @@
           if (finished) return;
           finished = true;
           mutations -= 1;
+          updateOpenCounts();
           requestCheck(true);
         };
       },

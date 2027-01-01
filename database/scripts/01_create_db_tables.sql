@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS public.room_options (
     is_private BOOLEAN NOT NULL DEFAULT FALSE,
     is_link_only BOOLEAN NOT NULL DEFAULT FALSE,
     user_summary_mode VARCHAR(32) NOT NULL DEFAULT 'standard',
+    in_logic_visibility VARCHAR(32) NOT NULL DEFAULT 'show_all_in_logic',
     safe_password BOOLEAN NOT NULL DEFAULT FALSE,
     safe_only_for_creator BOOLEAN NOT NULL DEFAULT FALSE,
     only_admins_can_release BOOLEAN NOT NULL DEFAULT FALSE,
@@ -100,6 +101,8 @@ CREATE TABLE IF NOT EXISTS public.room_players (
     is_claimable BOOLEAN NOT NULL DEFAULT TRUE,
     claimed_by_discord_id VARCHAR(64),
     last_tracker_activity_at TIMESTAMPTZ,
+    in_logic_sphere INTEGER,
+    in_logic_blocker_item_id BIGINT,
     tracker_collected_locations INTEGER NOT NULL DEFAULT 0
 );
 
@@ -172,27 +175,14 @@ CREATE TABLE IF NOT EXISTS public.room_items (
     CONSTRAINT pk_shared_room_items PRIMARY KEY (room_id, id)
 );
 
+CREATE OR REPLACE VIEW public.room_items_logic AS
+SELECT m.room_id, m.id, m.sphere, m.progression, m.finder_player_id, m.receiver_player_id,
+       m.item_entry_id, m.location_entry_id, m.checked_at, m.check_status,
+       (finder.in_logic_sphere IS NULL OR m.sphere <= finder.in_logic_sphere) AS in_logic
+FROM public.room_items m
+LEFT JOIN public.room_players finder ON finder.room_id = m.room_id AND finder.id = m.finder_player_id;
+
 CREATE OR REPLACE VIEW public.room_items_view AS
-WITH missing_by_receiver AS NOT MATERIALIZED (
-    SELECT room_id, receiver_player_id, MIN(sphere) AS minimum
-    FROM public.room_items
-    WHERE (progression & 1) <> 0
-      AND check_status IS DISTINCT FROM 'Checked'
-    GROUP BY room_id, receiver_player_id
-),
-slot_limits AS (
-    SELECT room_id, player_id, MIN(minimum) AS minimum
-    FROM (
-        SELECT room_id, receiver_player_id AS player_id, minimum
-        FROM missing_by_receiver
-        UNION ALL
-        SELECT links.room_id, links.member_player_id, missing.minimum
-        FROM public.room_itemlink_members links
-        JOIN missing_by_receiver missing ON missing.receiver_player_id = links.group_player_id
-            AND missing.room_id = links.room_id
-    ) relevant_progression
-    GROUP BY room_id, player_id
-)
 SELECT
     m.room_id,
     m.id,
@@ -222,11 +212,78 @@ SELECT
     finder_dp.game AS game,
     m.checked_at,
     m.check_status,
-    (limits.minimum IS NULL OR m.sphere <= limits.minimum) AS in_logic
-FROM public.room_items m
+    m.in_logic
+FROM public.room_items_logic m
 JOIN public.room_players finder ON finder.id = m.finder_player_id
 JOIN public.room_players receiver ON receiver.id = m.receiver_player_id
 JOIN public.fact_datapackage_entries item_entry ON item_entry.id = m.item_entry_id
 JOIN public.fact_datapackage_entries location_entry ON location_entry.id = m.location_entry_id
-JOIN public.fact_datapackages finder_dp ON finder_dp.id = finder.datapackage_id
-LEFT JOIN slot_limits limits ON limits.player_id = m.finder_player_id AND limits.room_id = m.room_id;
+JOIN public.fact_datapackages finder_dp ON finder_dp.id = finder.datapackage_id;
+
+CREATE OR REPLACE FUNCTION public.refresh_room_logic(
+    p_room_id INTEGER, p_receiver_ids BIGINT[], p_item_ids BIGINT[]
+) RETURNS VOID
+LANGUAGE SQL AS $$
+    -- Each changed receipt can affect the receiver and all members of its group.
+    WITH receipts AS MATERIALIZED (
+        SELECT * FROM unnest(p_receiver_ids, p_item_ids) AS r(player_id, item_id)
+    ),
+    candidates AS (
+        SELECT player_id, item_id FROM receipts
+        UNION ALL
+        SELECT l.member_player_id, r.item_id
+        FROM receipts r
+        JOIN public.room_itemlink_members l
+          ON l.room_id = p_room_id AND l.group_player_id = r.player_id
+    ),
+    affected AS (
+        SELECT id AS player_id FROM public.room_players
+        WHERE room_id = p_room_id AND p_receiver_ids IS NULL
+        UNION
+        -- Receipts can only advance a limit if its stored blocker was received.
+        SELECT c.player_id
+        FROM candidates c
+        JOIN public.room_players p ON p.room_id = p_room_id AND p.id = c.player_id
+        WHERE p_item_ids IS NULL OR p.in_logic_blocker_item_id = c.item_id
+    ),
+    limits AS MATERIALIZED (
+        SELECT a.player_id, blocker.boundary, blocker.item_entry_id
+        FROM affected a
+        LEFT JOIN LATERAL (
+            SELECT boundary, item_entry_id
+            FROM (
+                -- Each checked copy covers one progression occurrence, earliest first.
+                SELECT i.item_entry_id,
+                       (array_agg(i.sphere ORDER BY i.sphere) FILTER (WHERE (i.progression & 1) <> 0))
+                       [1 + count(*) FILTER (WHERE i.check_status = 'Checked')] AS boundary
+                FROM (
+                    SELECT a.player_id AS receiver_id
+                    UNION ALL
+                    SELECT group_player_id FROM public.room_itemlink_members
+                    WHERE room_id = p_room_id AND member_player_id = a.player_id
+                ) sources
+                JOIN public.room_items i
+                  ON i.room_id = p_room_id AND i.receiver_player_id = sources.receiver_id
+                WHERE (i.progression & 1) <> 0 OR i.check_status = 'Checked'
+                GROUP BY i.item_entry_id
+            ) items
+            WHERE boundary IS NOT NULL
+            ORDER BY boundary, item_entry_id
+            LIMIT 1
+        ) blocker ON TRUE
+    )
+    UPDATE public.room_players p
+    SET in_logic_sphere = limits.boundary, in_logic_blocker_item_id = limits.item_entry_id
+    FROM limits
+    WHERE p.room_id = p_room_id AND p.id = limits.player_id
+      AND (p.in_logic_sphere, p.in_logic_blocker_item_id)
+          IS DISTINCT FROM (limits.boundary, limits.item_entry_id);
+$$;
+
+-- Initialization and corrections always recalculate the requested slots.
+CREATE OR REPLACE FUNCTION public.refresh_room_logic(
+    p_room_id INTEGER, p_receiver_ids BIGINT[] DEFAULT NULL
+) RETURNS VOID
+LANGUAGE SQL AS $$
+    SELECT public.refresh_room_logic(p_room_id, p_receiver_ids, NULL::BIGINT[]);
+$$;

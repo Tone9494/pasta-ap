@@ -1,0 +1,107 @@
+/* Shared navigation and forms */
+[hidden] { display: none !important; }
+#menu-toggle { display: none; }
+.topbar-left, .topbar-right { min-width: 0; }
+.welcome { white-space: normal; overflow-wrap: anywhere; }
+.topbar-inner { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.btn, button { cursor: pointer; }
+.btn:disabled, button:disabled { cursor: not-allowed; }
+.manage-heading, .manage-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.manage-heading { justify-content: space-between; }
+.manage-heading h2 { margin: 0; font-size: clamp(1.3rem, 3vw, 2rem); overflow-wrap: anywhere; }
+.manage-tabs { margin-top: 18px; }
+.claim-slot-button {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.claim-slot-button:hover { border-color: #93c5fd; }
+#claim-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 0;
+  border: 1px solid #334155;
+  border-radius: 14px;
+  background: #0b1220;
+  color: var(--text);
+  box-shadow: 0 24px 80px #0008;
+}
+#claim-dialog::backdrop { background: rgba(2, 6, 23, 0.78); }
+#claim-dialog form { padding: 20px; }
+#claim-title { margin: 0; }
+#claim-prompt { margin: 12px 0 6px; }
+#claim-name { overflow-wrap: anywhere; }
+.claim-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px; }
+.claim-actions button { min-width: 92px; min-height: 44px; }
+.claim-actions button:focus-visible { outline: 2px solid #bfdbfe; outline-offset: 3px; }
+.card { overflow-wrap: anywhere; }
+.card :is(input:not([type="range"]), select, textarea, form) { max-width: 100%; }
+:is([id$="-modal"],[id$="-dialog"]) > div { max-height: 100%; overflow: auto; }
+.card [id$="-modal"] form { flex-wrap: wrap; }
+.admin-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid #1e293b;
+}
+@media (max-width: 850px) {
+  .topbar { padding: 7px 14px; max-height: 85dvh; overflow-y: auto; }
+  .topbar-inner { grid-template-columns: minmax(0,1fr) auto; gap: 10px; }
+  #menu-toggle { display: block; grid-area: 1/2; }
+  .topbar-title { grid-area: 1/1; justify-self: start; }
+  .topbar-left, .topbar-right { display: none; }
+  .menu-open :is(.topbar-left, .topbar-right) {
+    display: flex;
+    grid-column: 1/-1;
+    justify-self: stretch;
+    justify-content: center;
+  }
+  .content-wrap { margin: 12px auto; padding: 0 10px; }
+  .card { padding: 14px; }
+  .manage-tabs .btn { flex: 1 1 120px; text-align: center; }
+  .manage-card :is(label, span, input, select) { min-width: 0 !important; }
+  .manage-card input:not([type="checkbox"],[type="hidden"],[type="radio"]) { flex-basis: 100% !important; }
+  .manage-card :is(label, span):has(+ select) { flex-basis: 100% !important; }
+  .manage-card input[type="checkbox"] { flex-shrink: 0; }
+  .upload-hint { margin-left: 0 !important; }
+  #followed-rooms-list > div > div { min-width: 0 !important; max-width: 100%; }
+}
+@media (max-width: 620px) {
+  .admin-member { grid-template-columns: minmax(0, 1fr) auto; }
+  .admin-member > :last-child { grid-column: 1 / -1; }
+  .account-table button[aria-label$="all room claims"] {
+    width: auto !important;
+    font-size: 0.9rem !important;
+    padding: 6px 12px;
+  }
+  .account-table button[aria-label$="all room claims"]::after { content: " Remove all slots"; }
+  .account-table, .account-table tbody, .account-table td { display: block; }
+  .account-table thead { position: absolute; clip-path: inset(50%); }
+  .account-table tr { display: block; padding: 8px 0; }
+  .account-table td { padding: 4px !important; }
+  .account-table td:last-child { text-align: right !important; }
+  .account-table td:first-child { font-weight: 700; }
+  .account-table form { min-width: 0; }
+}
+@media (pointer: coarse), (max-width: 850px) {
+  .btn, .card button, .card select, .card input:not([type=checkbox],[type=radio],[type=range],[type=hidden]) {
+    min-height: 44px;
+  }
+  .card button, #room-summary-region button { min-width: 44px; min-height: 44px; }
+  .card :is(input,select,textarea) { font-size: 1rem !important; }
+  .btn { text-align: center; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; }
+}

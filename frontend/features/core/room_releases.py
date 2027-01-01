@@ -85,7 +85,8 @@ def save_room_release_settings(
             room_password,
             only_admins_can_release,
             last_update,
-            request_update
+            request_update,
+            in_logic_visibility
         )
         VALUES (
             :room_id,
@@ -94,7 +95,8 @@ def save_room_release_settings(
             :room_password,
             :only_admins_can_release,
             NOW(),
-            FALSE
+            FALSE,
+            'disabled'
         )
         ON CONFLICT (room_id) DO UPDATE
             SET tracker_uid = EXCLUDED.tracker_uid,

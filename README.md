@@ -12,7 +12,7 @@ claims and archives rooms.
 
 ## Requirements
 
-- Python 3.10 or newer and a virtual environment.
+- Python 3.11 or newer and a virtual environment.
 - A PostgreSQL server and an administrator account for initial schema setup.
 - A Discord application with an OAuth2 client ID, client secret and redirect URI.
 - HTTPS access to supported tracker hosts and WebSocket access to room server
@@ -38,8 +38,9 @@ Install the application dependencies:
 python -m pip install -r requirements.txt
 ```
 
-Dependencies include Flask, requests, SQLAlchemy, `psycopg[binary]`, Beautiful
-Soup, lxml, websockets and Gunicorn. There is no separate asset build step.
+[requirements.txt](requirements.txt) pins the direct application dependencies
+to specific versions of Flask, requests, SQLAlchemy, `psycopg[binary]`,
+websockets and Gunicorn. There is no separate asset build step.
 
 ## Configuration
 
@@ -60,7 +61,9 @@ out of version control. The frontend also accepts `FLASK_DEBUG`, defaulting to
 
 `DEV=TRUE` disables scheduled tracker refreshes, tracker schedule initialization
 and timed Cheesy synchronization. Manual requests and Cheesy synchronization
-on opening the admin pages remain active.
+on opening the admin pages remain active. The worker can still process queued
+releases and open WSS connections. Mock the WebSocket transport for isolated
+release tests.
 The generator limits decompressed multidata to 256 MiB before unpickling.
 This fixed limit is separate from the 100 MiB
 selected-upload and 400 MiB HTTP request limits. Decoded Python objects may
@@ -91,9 +94,14 @@ psql --username=postgres --dbname=tracker_db --set=ON_ERROR_STOP=1 --file=databa
 ```
 
 Use connection options matching your server if it is not local. Run the setup
-before starting the application: frontend ORM initialization alone does not
+before starting the application. Frontend ORM initialization alone does not
 install the complete schema. Checks share `room_items` and the resolved
-`room_items_view`, with all operations scoped by `room_id`. See the
+`room_items_view`. Each confirmed copy of an item covers its earliest uncovered
+progression occurrence for the receiving slot. The backend stores the inclusive
+sphere limit and one blocking item ID in `room_players`. Open lists can display
+In Logic flags directly from the finder. Logic filters and resolved rows use
+`room_items_logic`.
+All operations are scoped by `room_id`. See the
 [database reference](database/README.md).
 
 ## Running locally

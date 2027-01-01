@@ -1,0 +1,23 @@
+<div class="room-title">
+  <h2>{{ room.room_name_display }}</h2>
+  {% if room.is_admin %}
+    <a class="btn nav room-settings" href="{{ url_for('manage_room', room_seed=room.seed) }}" aria-label="Room settings">&#9881;</a>
+  {% endif %}
+</div>
+<div class="room-info">
+  <span>Created by {{ room.creator_username }}</span>
+  <a href="{{ room.tracker_link }}" target="_blank" rel="noopener noreferrer">Go to Tracker</a>
+</div>
+<div class="room-actions">
+  {% if room_table.user_toggle_endpoint %}
+    <a class="btn nav" href="{{ url_for(room_table.user_toggle_endpoint, room_seed=room.seed) }}">User View</a>
+  {% elif room_table.can_show_admin_view %}
+    <a class="btn nav" href="{{ url_for(room_table.admin_toggle_endpoint, room_seed=room.seed) }}">Admin View</a>
+  {% elif current_user %}
+    <form method="post" action="{{ url_for('toggle_follow_room', room_seed=room.seed) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn nav">{{ 'Unfollow Room' if room.is_follower else 'Follow Room' }}</button>
+    </form>
+  {% endif %}
+  <a class="btn nav" href="{{ url_for('room_claim', room_seed=room.seed) }}">Claim Slots</a>
+</div>

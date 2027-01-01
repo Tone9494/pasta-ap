@@ -1,0 +1,46 @@
+<div class="slot-filter">
+  Slots
+  <details class="finder-popout">
+    <summary>
+      {% set finder_count = room_table.filter_finders|length %}
+      Select Slots{% if finder_count > 0 %} ({{ finder_count }}){% endif %}
+    </summary>
+    <div class="finder-panel">
+      {% if current_user and current_user.id %}
+        <div class="finder-modes" role="group" aria-label="Select slots by">
+          <button type="button" aria-pressed="true" aria-controls="finder-slots">Slots</button>
+          <button type="button" aria-pressed="false" aria-controls="finder-users">Users</button>
+        </div>
+      {% endif %}
+      <input class="finder-search" type="search" placeholder="Search slots..." aria-label="Search slots" autocomplete="off">
+      <input type="hidden" name="filter_finder_mine" value="0">
+      <div class="finder-list">
+        <label class="finder-option mine">
+          <input id="filter-finder-all" type="checkbox">
+          All
+        </label>
+        <div id="finder-slots">
+          <label class="finder-option mine">
+            <input id="filter-finder-mine" type="checkbox" name="filter_finder_mine" value="1" {% if room_table.filter_finder_mine %}checked{% endif %}>
+            Mine
+          </label>
+          {% for finder_value in room_table.finder_display_options %}
+            <label class="finder-option">
+              <input
+                type="checkbox"
+                name="filter_finder"
+                value="{{ finder_value }}"
+                data-is-mine="{% if finder_value in room_table.claimed_slots %}1{% else %}0{% endif %}"
+                {% if finder_value in room_table.filter_finders %}checked{% endif %}
+              >
+              {{ finder_value }}
+            </label>
+          {% endfor %}
+        </div>
+        {% if current_user and current_user.id %}
+          <div id="finder-users" hidden data-groups='{{ room_table.slot_groups|tojson }}'></div>
+        {% endif %}
+      </div>
+    </div>
+  </details>
+</div>

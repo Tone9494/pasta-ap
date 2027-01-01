@@ -10,6 +10,13 @@ PROGRESSION_FILTER_LABELS = {
 PROGRESSION_FILTER_ALIASES = {"0": "normal", "1": "progression", "2": "useful", "4": "trap"}
 COLLECTED_SLOT_MATCH_MODES = ("finder", "receiver", "both")
 MAX_SPHERE_FILTER = 2147483647
+LOGIC_FILTERS = ("all", "in", "out")
+
+
+def normalize_logic_filter(value: object, *, admin: bool) -> str:
+    if value == "in" or (admin and value == "out"):
+        return str(value)
+    return "all"
 
 
 def parse_sphere_filter(raw_value: str) -> int | None:

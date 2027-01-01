@@ -1,0 +1,8 @@
+{% if room_table.filler_scope == 'all' %}
+  <p class="open-check-counts" role="status">
+    <span>Open Checks Shown: <strong data-open-count>{{ room_table.rows|length }}</strong></span>
+    <span data-logic-count-group{% if not room_table.show_logic %} hidden{% endif %}>
+      / In Sphere Logic: <strong data-logic-count>{{ room_table.rows|selectattr('in_logic')|list|length if room_table.show_logic else '' }}</strong>
+    </span>
+  </p>
+{% endif %}

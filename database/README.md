@@ -23,7 +23,7 @@ exported to measurements.
 
 Run the current setup scripts in order:
 
-1. `scripts/01_create_db_tables.sql`: tables, columns, defaults, the activity view and the resolved check view.
+1. `scripts/01_create_db_tables.sql` defines tables, defaults, views and the `refresh_room_logic` function.
 2. `scripts/02_create_db_constraints.sql`: primary, foreign, unique and check constraints.
 3. `scripts/03_create_db_indexes.sql`: indexes, including uniqueness for queued performance jobs.
 4. `scripts/04_grant_app_user_privileges.sql`: privileges for the application role named in the script.
@@ -42,11 +42,11 @@ privileges used by the application.
 | `website_options` | Maintenance flag, finish time, reason and a superuser ID field. |
 | `room_followers` | Per-room follow and admin membership. |
 | `room_options` | View revision, presentation/visibility, synchronization requests, scheduling, release settings and Cheesy tracker identity. |
-| `room_players` | Numeric slots, aliases, games, datapackages, claim ownership and tracker counters/activity. |
+| `room_players` | Numeric slots, aliases, games, datapackages, claim ownership, tracker counters/activity and inclusive sphere limits. |
 | `room_itemlink_members` | ItemLink group-to-player membership using global `room_players.id` references within the same room. |
 | `fact_datapackages` | Shared `(game, checksum)` package identity. |
 | `fact_datapackage_entries` | Numeric item/location codes and mapping texts per package. |
-| `room_items` / `room_items_view` | Shared checks keyed by `(room_id,id)` and resolved detail rows including `room_id`. |
+| `room_items` / `room_items_logic` / `room_items_view` | Shared checks keyed by `(room_id,id)`, their In Logic flags and resolved detail rows. |
 | `room_latest_player_activity` | Latest player activity per room. |
 | `performance_jobs` / `performance_requests` | Technical background-job and frontend-request measurements. |
 
@@ -64,6 +64,10 @@ New IDs use a shared BIGINT identity sequence. Finder and receiver have composit
 foreign keys to `room_players(room_id,id)` with `ON DELETE CASCADE`; item/location
 references use `ON DELETE RESTRICT`. The room-specific item and location indexes
 start with `room_id` and complement the single-column reference indexes.
+`hinted` defaults to `false` and becomes `true` when the Archipelago tracker
+reports the check's finder slot and location in a hint. It stays set even
+after collection or when a response omits the hint. The flag is independent
+of `check_status` and `request_release`.
 The metadata index keys `(room_id, sphere, check_status, progression)`
 and includes `finder_player_id` and `receiver_player_id` to cover sphere counts
 and player filter options. Room deletion removes its check rows before its
@@ -130,6 +134,11 @@ port, release permissions and presentation settings.
 `group_spheres` or `hidden`. `minimal_sphere_shown` stores the configured minimum
 sphere. Optional admin columns use the `show_column_*` flags.
 
+`in_logic_visibility` is a non-null User Open setting. It accepts `disabled`,
+`highlight_only` and `show_all_in_logic` (the default). The last mode includes
+later In Logic checks alongside checks through the effective current sphere.
+The setting has no effect on releases, summary counts or access to a room.
+
 | Visibility | `is_private` | `is_link_only` | Tracker input | Direct room link |
 | --- | --- | --- | --- | --- |
 | Public | false | false | Allowed | Allowed |
@@ -142,14 +151,17 @@ permission rules are documented in [Frontend Core](../frontend/features/core/COR
 
 ## Frontend access
 
-Core modules own SQL through `session_scope()`. Detail readers select up to 5,000
-checks from the base table with all filters and ordering applied. Player-name
-filters resolve matching IDs within the room. Fields needed for sorting are
-resolved before this materialized limit; remaining display fields are resolved
-afterward in the same statement.
-Datapackage entry lookups use correlated primary-key access. Metadata, spheres,
-counts and roundup also read the base table; shared sphere rows are reused for
-summary and automatic display limits. Metadata resolves names
+Core modules own SQL through `session_scope()`. Detail readers apply filters
+and ordering before selecting up to 5,000 checks. They query `room_items`
+for ordinary reads and `room_items_logic` for logic predicates. Display-only
+logic uses the joined finder's sphere limit. Player-name filters resolve
+matching IDs within the room. The query resolves sort fields before the
+materialized limit and the remaining display fields afterward.
+Datapackage entry lookups use correlated primary-key access.
+
+Ordinary counts and roundup queries read `room_items`. Logic-aware roundup,
+slot counts, In Logic summaries and extended sphere limits use `room_items_logic`.
+Summaries and automatic display limits reuse sphere rows. Metadata resolves names
 in a separate session after aggregation. Ordinary page loads do not guarantee
 one shared snapshot across these reads. Live data checks revision before and
 after reading and retries a concurrently changed snapshot at most once.
@@ -169,19 +181,36 @@ confirmation time is preserved by subsequent actions and exposed directly in
 [Check states and actions](../frontend/features/core/CORE.md#check-states-and-actions) defines the
 frontend behavior. The schema includes the shared view and indexes.
 
-The resolved view includes a dynamic Boolean `in_logic` for every check. Each
-finder's inclusive sphere limit is the earliest sphere containing a progression
-item it has not received, including items addressed to its ItemLink groups.
-Progression is identified by `(progression & 1) <> 0`; only `Checked` confirms
-receipt. A finder with no missing relevant progression has all its checks in
-logic. All stored spheres follow the same rule. The view includes every check,
-including collected checks, and exposes `in_logic` as its final column.
+For each slot, the calculation combines direct receipts with those of its
+ItemLink groups. Each occurrence with `(progression & 1) <> 0` requires one
+copy of that exact `item_entry_id`. Each `Checked` copy covers one occurrence
+in ascending sphere order, even if the copy comes from a later sphere or has
+a different classification. Copies in the same sphere count individually.
 
-A partial index on `(room_id, receiver_player_id, sphere)` is installed where
-`(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'` for
-receiver-level aggregation. The view aggregates from the shared table by room
-and then applies ItemLink memberships. It requires complete membership data
-using global player IDs.
+`room_players.in_logic_sphere` holds the earliest sphere with an uncovered
+occurrence. `in_logic_blocker_item_id` holds the lowest uncovered item ID at
+that boundary. Both fields are null when no progression occurrence remains
+uncovered. The `room_items_logic` view uses a left join on
+room and finder IDs and exposes the Boolean `in_logic` as its final column.
+It compares each check's sphere with the finder's inclusive limit, including
+collected checks. Logic filters and `room_items_view` use this view. Open
+lists that only display the indicator apply the same comparison using the
+finder already joined for the slot name.
+
+`refresh_room_logic(room_id)` calculates all limits for one room.
+`refresh_room_logic(room_id, receiver_ids)` takes a `bigint[]` of global
+receiver IDs and recalculates their limits and those of their ItemLink members.
+`refresh_room_logic(room_id, receiver_ids, item_ids)` accepts two equally sized
+`bigint[]` arrays of paired receiver and item IDs for newly confirmed checks.
+It recalculates each candidate whose stored blocker matches one of those
+receipts. An unchanged blocker still prevents advancement even if other items
+at the boundary have arrived. The function writes a player row only when its
+limit or blocker changes.
+
+The generator and tracker worker maintain limits in the same transaction as
+check writes. Direct maintenance of checks or ItemLink memberships must also
+call `refresh_room_logic(room_id)` and increment the room's `view_revision`
+before committing.
 
 Performance room IDs have no foreign keys. Request details are nullable. Jobs
 permit `request_count=0` when no request was observed; missing queue/total times

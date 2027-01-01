@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -8,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Iterator, TypedDict
+from typing import Iterator, NotRequired, TypedDict
 from typing import Any
 
 import requests
@@ -39,6 +40,12 @@ HELPER_STOP_TIMEOUT_SECONDS = 10
 CHEESY_SYNC_SCRIPT = BASE_DIR / "cheesy_sync.py"
 MAIN_WORKER_LOCK_NAME = "pasta:main:worker"
 AUTO_REFRESH_DAILY_STAGE = 5
+HINT_CACHE_MAX_ROOMS = 512
+HINT_CACHE_MAX_PAIRS = 250_000
+
+# One refresh worker owns the last committed tracker URL and finder/location pairs.
+_HintSnapshot = tuple[str, set[tuple[int, int]]]
+_hint_cache: OrderedDict[int, _HintSnapshot] = OrderedDict()
 
 
 class ReleaseRequestError(RuntimeError):
@@ -82,6 +89,7 @@ class _TrackerRefreshResult(TypedDict):
     changed_slots: set[int]
     activity_timers: dict[int, datetime]
     location_counts: dict[int, int]
+    hint_snapshot: NotRequired[_HintSnapshot]
 
 
 class _ReleaseRow(TypedDict):
@@ -147,10 +155,6 @@ class _HelperRunner:
                 self._script.name, code, failures, delay,
             )
             self._stop.wait(delay)
-
-
-def _room_master_table_identifier(room_id: int) -> sql.Identifier:
-    return sql.Identifier("room_items")
 
 
 def _load_backend_config() -> dict[str, str]:
@@ -300,6 +304,78 @@ def _extract_checked_location_pairs_from_tracker_payload(
                 continue
             pairs.add((player_slot_id, location_code))
     return list(pairs)
+
+
+def _extract_hint_pairs(groups: object) -> set[tuple[int, int]]:
+    pairs: set[tuple[int, int]] = set()
+    if not isinstance(groups, list):
+        return pairs
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("hints"), list):
+            continue
+        for hint in group["hints"]:
+            # The enclosing player may be a receiver or an ItemLink member.
+            if not isinstance(hint, list) or len(hint) < 5:
+                continue
+            finder, location = hint[1], hint[2]
+            if type(finder) is not int or not 0 < finder < 2**31:
+                continue
+            if type(location) is not int or not -(2**63) <= location < 2**63:
+                continue
+            pairs.add((finder, location))
+    return pairs
+
+
+def _cache_tracker_hints(room_id: int, snapshot: _HintSnapshot | None, *, room_status: str | None) -> None:
+    if room_status != "ready":
+        _hint_cache.pop(room_id, None)
+        return
+    if snapshot is None:
+        return
+    _hint_cache.pop(room_id, None)
+    size = len(snapshot[1])
+    if not size or size > HINT_CACHE_MAX_PAIRS:
+        return
+    total = size + sum(len(pairs) for _, pairs in _hint_cache.values())
+    while len(_hint_cache) >= HINT_CACHE_MAX_ROOMS or total > HINT_CACHE_MAX_PAIRS:
+        _, (_, evicted) = _hint_cache.popitem(last=False)
+        total -= len(evicted)
+    _hint_cache[room_id] = snapshot
+
+
+def _sync_tracker_hints(
+    connection: psycopg.Connection, room_id: int, api_url: str, pairs: set[tuple[int, int]],
+) -> _HintSnapshot:
+    cached = _hint_cache.get(room_id)
+    known = cached[1] if cached and cached[0] == api_url else set()
+    pending = pairs - known
+    if not pending:
+        return api_url, known
+
+    slots, locations = zip(*pending)
+    with connection.cursor() as cur:
+        cur.execute(
+            """
+                WITH matched AS MATERIALIZED (
+                    SELECT m.id, m.hinted, h.slot, h.location
+                    FROM unnest(%s::integer[], %s::bigint[]) AS h(slot, location)
+                    JOIN room_players f ON f.room_id = %s AND f.player_slot_id = h.slot
+                    JOIN fact_datapackage_entries loc ON loc.datapackage_id = f.datapackage_id
+                        AND loc.entry_kind = 'location' AND loc.entry_code = h.location
+                    JOIN room_items m ON m.room_id = f.room_id AND m.finder_player_id = f.id
+                        AND m.location_entry_id = loc.id
+                ), updated AS (
+                    UPDATE room_items m SET hinted = TRUE
+                    FROM matched
+                    WHERE m.room_id = %s AND m.id = matched.id
+                      AND NOT matched.hinted AND NOT m.hinted
+                )
+                SELECT slot, location FROM matched
+            """,
+            (list(slots), list(locations), room_id, room_id),
+        )
+        # Include existing flags on a cold start, but retry unresolved pairs.
+        return api_url, known.union(cur.fetchall())
 
 
 def _extract_collected_location_counts_from_tracker_payload(tracker_payload: dict) -> dict[int, int]:
@@ -501,8 +577,8 @@ def _update_tracker_checked_rows(
     *,
     measurement: JobMeasurement,
 ) -> int:
-    table = _room_master_table_identifier(room_id)
     updated_total = 0
+    changed_receipts: set[tuple[int, int]] = set()
     batch_size = 2000
     sql_batch_count = 0
     sql_total_ns = 0
@@ -516,7 +592,7 @@ def _update_tracker_checked_rows(
                     params = [item for row in batch for item in row]
                     statement = sql.SQL(
                         """
-                        UPDATE {table} AS m
+                        UPDATE room_items AS m
                         SET checked_at = COALESCE(m.checked_at, clock_timestamp()),
                             check_status = 'Checked'
                         FROM (VALUES {values}) AS v(player_slot_id, location_code)
@@ -531,8 +607,9 @@ def _update_tracker_checked_rows(
                           AND m.finder_player_id = finder.id
                           AND m.location_entry_id = location_entry.id
                           AND m.check_status IS DISTINCT FROM 'Checked'
+                        RETURNING m.receiver_player_id, m.item_entry_id
                         """
-                    ).format(table=table, values=placeholders)
+                    ).format(values=placeholders)
                 sql_batch_count += 1
                 sql_start_ns = time.perf_counter_ns()
                 try:
@@ -544,6 +621,16 @@ def _update_tracker_checked_rows(
                     sql_max_batch_ns = max(sql_max_batch_ns, elapsed_ns)
                 if cur.rowcount > 0:
                     updated_total += cur.rowcount
+                    changed_receipts.update(cur.fetchall())
+
+            # Use the final state of every batch before publishing the room revision.
+            if changed_receipts:
+                with measurement.phase("tracker_logic_update_sql"):
+                    receivers, items = zip(*sorted(changed_receipts))
+                    cur.execute(
+                        "SELECT refresh_room_logic(%s, %s::bigint[], %s::bigint[])",
+                        (int(room_id), list(receivers), list(items)),
+                    )
     finally:
         if sql_total_ns >= 1_000_000_000:
             logger.warning(
@@ -567,14 +654,14 @@ def _reopen_unconfirmed_releases(
     # A partial tracker response cannot disprove a release for an omitted slot.
     with connection.cursor() as cur:
         cur.execute(
-            sql.SQL("""
-                UPDATE {table} AS m SET check_status = 'Open'
+            """
+                UPDATE room_items AS m SET check_status = 'Open'
                 FROM room_players finder
                 WHERE m.room_id = %s AND m.check_status = 'Release'
                   AND m.request_release = FALSE
                   AND finder.room_id = m.room_id AND finder.id = m.finder_player_id
                   AND finder.player_slot_id = ANY(%s)
-            """).format(table=_room_master_table_identifier(room_id)),
+            """,
             (room_id, reported_slots),
         )
         return cur.rowcount
@@ -606,6 +693,7 @@ def _mark_checked_from_tracker_api(
         location_counts_by_slot = _extract_collected_location_counts_from_tracker_payload(payload)
         collected_locations = _count_collected_locations(location_counts_by_slot)
         activity_timers_by_slot = _extract_activity_timers_from_tracker_payload(payload)
+        hint_pairs = _extract_hint_pairs(payload.get("hints"))
     if not location_counts_by_slot or collected_locations < int(previous_collected_locations or 0):
         raise RuntimeError(f"Tracker API returned missing or decreasing check counts for room_id={room_id}.")
     new_checks = collected_locations > int(previous_collected_locations or 0)
@@ -632,6 +720,10 @@ def _mark_checked_from_tracker_api(
                     connection, room_id, values, measurement=measurement,
                 )
 
+    if hint_pairs:
+        with measurement.phase("tracker_hint_sync"):
+            result["hint_snapshot"] = _sync_tracker_hints(connection, room_id, api_url, hint_pairs)
+
     with measurement.phase("tracker_metadata_update"):
         reopened = 0
         if automatic:
@@ -642,8 +734,16 @@ def _mark_checked_from_tracker_api(
         if new_checks or reopened:
             _persist_room_collected_locations(connection, room_id, collected_locations)
     if commit:
+        # A standalone refresh does not run the worker's scheduling step.
+        room_status = None
+        if "hint_snapshot" in result or room_id in _hint_cache:
+            with connection.cursor() as cur:
+                cur.execute("SELECT room_status FROM tracked_rooms WHERE id = %s", (room_id,))
+                row = cur.fetchone()
+                room_status = row[0] if row else None
         with measurement.phase("tracker_commit"):
             connection.commit()
+        _cache_tracker_hints(room_id, result.get("hint_snapshot"), room_status=room_status)
     return result
 
 def _claim_next_location_update_request(connection: psycopg.Connection) -> dict | None:
@@ -762,8 +862,7 @@ def _record_observed_check_activity(
     connection: psycopg.Connection, room_id: int, changed_slots: set[int],
     activity_timers: dict[int, datetime], location_counts: dict[int, int],
 ) -> None:
-    # A current upstream timestamp takes precedence over an observation-time
-    # fallback, including fallbacks written by previous worker versions.
+    # Prefer the upstream timestamp over the local observation time.
     known_activity_slots = {
         slot for slot, count in location_counts.items() if slot in activity_timers or count > 0
     }
@@ -814,7 +913,7 @@ def _finish_location_refresh(
     *,
     new_checks: bool = False,
     failed: bool = False,
-) -> None:
+) -> str | None:
     room_id = int(request_row["room_id"])
     manual = bool(request_row["manual"])
     with connection.cursor() as cur:
@@ -852,6 +951,7 @@ def _finish_location_refresh(
                 (status, room_id),
             )
     _clear_location_update_request_flag(connection, room_id, manual=manual, commit=False)
+    return status
 
 
 def _set_release_timeouts(connection: psycopg.Connection) -> None:
@@ -927,17 +1027,16 @@ def _get_release_request(connection: psycopg.Connection, room_id: int) -> _Relea
 def _finish_release_request(
     connection: psycopg.Connection, room_id: int, *, released: bool = False, changed: bool = False,
 ) -> int:
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
         # After waiting for an enqueuer, the next statement must see its committed rows.
         cur.execute("SELECT room_id FROM room_options WHERE room_id = %s FOR UPDATE", (int(room_id),))
         if not cur.fetchone():
             return 0
         cur.execute(
-            sql.SQL("""
+            """
             UPDATE room_options
             SET release_requested_by_discord_id = CASE WHEN EXISTS (
-                    SELECT 1 FROM {table}
+                    SELECT 1 FROM room_items
                     WHERE room_id = %s AND request_release = TRUE AND check_status IN ('Open', 'Filler', 'Bugged')
                 ) THEN release_requested_by_discord_id ELSE NULL END,
                 next_auto_refresh_at = CASE WHEN %s
@@ -946,7 +1045,7 @@ def _finish_release_request(
                     THEN 0 ELSE auto_refresh_no_change_count END,
                 view_revision = view_revision + CASE WHEN %s THEN 1 ELSE 0 END
             WHERE room_id = %s
-            """).format(table=table),
+            """,
             (int(room_id), released, intervals.REFRESH_AFTER_RELEASE, released, released or changed, int(room_id)),
         )
         return int(cur.rowcount or 0)
@@ -975,27 +1074,24 @@ def _get_release_request_admin_tag_name(
     return f"admin_{discord_id_clean}"
 
 def _get_requested_release_rows(connection: psycopg.Connection, room_id: int) -> list[_ReleaseRow]:
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
         cur.execute(
-            sql.SQL(
-                """
-                SELECT
-                    m.id,
-                    finder.id AS finder_player_id,
-                    finder.player_slotname AS finder_name,
-                    finder.game AS finder_game,
-                    location_entry.entry_code AS location_code
-                FROM {table} m
-                JOIN room_players finder
-                    ON finder.id = m.finder_player_id
-                JOIN fact_datapackage_entries location_entry
-                    ON location_entry.id = m.location_entry_id
-                WHERE m.room_id = %s AND m.request_release = TRUE
-                  AND m.check_status IN ('Open', 'Filler', 'Bugged')
-                ORDER BY m.id ASC
-                """
-            ).format(table=table),
+            """
+            SELECT
+                m.id,
+                finder.id AS finder_player_id,
+                finder.player_slotname AS finder_name,
+                finder.game AS finder_game,
+                location_entry.entry_code AS location_code
+            FROM room_items m
+            JOIN room_players finder
+                ON finder.id = m.finder_player_id
+            JOIN fact_datapackage_entries location_entry
+                ON location_entry.id = m.location_entry_id
+            WHERE m.room_id = %s AND m.request_release = TRUE
+              AND m.check_status IN ('Open', 'Filler', 'Bugged')
+            ORDER BY m.id ASC
+            """,
             (int(room_id),),
         )
         rows = cur.fetchall()
@@ -1015,18 +1111,15 @@ def _get_requested_release_rows(connection: psycopg.Connection, room_id: int) ->
 def _clear_request_release_flags(connection: psycopg.Connection, room_id: int, row_ids: list[int]) -> int:
     if not row_ids:
         return 0
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
         cur.execute(
-            sql.SQL(
-                """
-                UPDATE {table}
-                SET request_release = FALSE,
-                    check_status = CASE WHEN check_status = 'Checked' THEN 'Checked' ELSE 'Release' END
-                WHERE room_id = %s AND id = ANY(%s)
-                  AND request_release = TRUE
-                """
-            ).format(table=table),
+            """
+            UPDATE room_items
+            SET request_release = FALSE,
+                check_status = CASE WHEN check_status = 'Checked' THEN 'Checked' ELSE 'Release' END
+            WHERE room_id = %s AND id = ANY(%s)
+              AND request_release = TRUE
+            """,
             (int(room_id), list(row_ids)),
         )
         updated = int(cur.rowcount or 0)
@@ -1039,19 +1132,16 @@ def _reset_failed_release_rows(
 ) -> int:
     if not row_ids:
         return 0
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
         cur.execute(
-            sql.SQL(
-                """
-                UPDATE {table}
-                SET request_release = FALSE,
-                    check_status = CASE WHEN check_status = 'Bugged' THEN 'Bugged' ELSE 'Open' END
-                WHERE room_id = %s AND id = ANY(%s)
-                  AND request_release = TRUE
-                  AND check_status IN ('Open', 'Filler', 'Bugged')
-                """
-            ).format(table=table),
+            """
+            UPDATE room_items
+            SET request_release = FALSE,
+                check_status = CASE WHEN check_status = 'Bugged' THEN 'Bugged' ELSE 'Open' END
+            WHERE room_id = %s AND id = ANY(%s)
+              AND request_release = TRUE
+              AND check_status IN ('Open', 'Filler', 'Bugged')
+            """,
             (int(room_id), list(row_ids)),
         )
         updated = int(cur.rowcount or 0)
@@ -1305,7 +1395,6 @@ def _cleanup_room_data(
     *,
     commit: bool = True,
 ) -> None:
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
         cur.execute(
             """
@@ -1324,7 +1413,7 @@ def _cleanup_room_data(
     )
     with connection.cursor() as cur:
         _archive_tracked_room_done(connection, room_id, final_status, total_checks)
-        cur.execute(sql.SQL("DELETE FROM {} WHERE room_id = %s").format(table), (int(room_id),))
+        cur.execute("DELETE FROM room_items WHERE room_id = %s", (int(room_id),))
         cur.execute(
             """
             DELETE FROM room_followers
@@ -1358,6 +1447,7 @@ def _cleanup_room_data(
 
     if commit:
         connection.commit()
+        _hint_cache.pop(room_id, None)
 
 def _finalize_room_if_completed(
     connection: psycopg.Connection,
@@ -1366,7 +1456,6 @@ def _finalize_room_if_completed(
     *,
     commit: bool = True,
 ) -> bool:
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
         cur.execute("SELECT room_status FROM tracked_rooms WHERE id = %s FOR UPDATE", (room_id,))
         room = cur.fetchone()
@@ -1375,16 +1464,14 @@ def _finalize_room_if_completed(
                 connection.commit()
             return False
         cur.execute(
-            sql.SQL(
-                """
-                SELECT EXISTS(
-                    SELECT 1
-                    FROM {}
-                    WHERE room_id = %s AND check_status IS DISTINCT FROM 'Checked'
-                    LIMIT 1
-                )
-                """
-            ).format(table),
+            """
+            SELECT EXISTS(
+                SELECT 1
+                FROM room_items
+                WHERE room_id = %s AND check_status IS DISTINCT FROM 'Checked'
+                LIMIT 1
+            )
+            """,
             (int(room_id),),
         )
         has_unchecked = bool((cur.fetchone() or [False])[0])
@@ -1530,15 +1617,17 @@ def _process_locations_update(
             room_completed = _finalize_room_if_completed(
                 connection, room_id, http_session=http_session, commit=False,
             )
+        room_status = None
         if not room_completed:
             with measurement.phase("schedule_next_refresh"):
                 _record_observed_check_activity(
                     connection, room_id, result["changed_slots"],
                     result["activity_timers"], result["location_counts"],
                 )
-                _finish_location_refresh(connection, request_row, new_checks=result["new_checks"])
+                room_status = _finish_location_refresh(connection, request_row, new_checks=result["new_checks"])
         with measurement.phase("tracker_commit"):
             connection.commit()
+        _cache_tracker_hints(room_id, result.get("hint_snapshot"), room_status=room_status)
         if room_completed:
             logger.info("room_id=%s checks updated. Marked %s and finalized room as done.",
                         room_id, result["updated_rows"])
@@ -1678,6 +1767,7 @@ def run_worker_loop(
 
     def consume(connection: psycopg.Connection) -> None:
         nonlocal helpers_started, next_poll_tasks_at, next_auto_refresh_planning_at
+        _hint_cache.clear()
         if not helpers_started:
             for helper in helpers:
                 helper.start()

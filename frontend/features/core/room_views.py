@@ -9,7 +9,6 @@ from features.core import (
     config,
     pages,
     performance,
-    request_hooks,
     room_claims,
     room_filter_state,
     room_live_updates,
@@ -50,17 +49,13 @@ def redirect_with_query_params(target_endpoint: str, room_seed: str):
     return redirect(url_for(target_endpoint, room_seed=room_seed) + (f"?{query}" if query else ""))
 
 
-def _redirect_without_admin_query_params(room_seed: str, target_endpoint: str, effective_is_admin: bool):
-    if effective_is_admin:
-        return None
+def _redirect_without_admin_query_params(room_seed: str, target_endpoint: str):
     args = request.args.to_dict(flat=False)
     changed = False
-    if "filter_progression" in args:
-        args.pop("filter_progression", None)
-        changed = True
-    if "summary_progression" in args:
-        args.pop("summary_progression", None)
-        changed = True
+    for key in ("filter_progression", "summary_progression", "summary_in_logic"):
+        if key in args:
+            args.pop(key)
+            changed = True
     if not changed:
         return None
     query = urlencode(args, doseq=True)
@@ -94,8 +89,8 @@ def redirect_private_room_to_dashboard():
     return redirect(url_for("dashboard"))
 
 
-def resolve_default_room_endpoint(room: dict, is_mobile_room_view: bool) -> str:
-    if bool(room.get("is_admin")) and not is_mobile_room_view:
+def resolve_default_room_endpoint(room: dict) -> str:
+    if bool(room.get("is_admin")):
         return "room_admin_all"
     return "room_user_all"
 
@@ -132,7 +127,6 @@ def render_room_view(
         return redirect_private_room_to_dashboard()
     room_filter_state.prune_room_filter_states_for_room(int(room["id"]))
 
-    is_mobile_room_view = request_hooks.is_smartphone_user_agent(request.headers.get("User-Agent", ""))
 
     if str(room.get("room_status") or "").strip().lower() == "done":
         return pages.render_dashboard(
@@ -151,12 +145,12 @@ def render_room_view(
 
     target = (target_kind or "").strip().lower()
     if target in {"admin_all", "admin_marked", "admin_collected"}:
-        if not bool(room.get("is_admin")) or is_mobile_room_view:
+        if not bool(room.get("is_admin")):
             fallback_endpoint = {
                 "admin_collected": "room_user_collected",
                 "admin_marked": "room_user_marked",
             }.get(target, "room_user_all")
-            non_admin_redirect = _redirect_without_admin_query_params(room_seed, fallback_endpoint, False)
+            non_admin_redirect = _redirect_without_admin_query_params(room_seed, fallback_endpoint)
             if non_admin_redirect is not None:
                 return non_admin_redirect
             return redirect_with_query_params(fallback_endpoint, room_seed)
@@ -202,11 +196,10 @@ def render_room_view(
         else:
             open_filter_state = room_filter_state.get_room_filter_state(int(room["id"]))
         with performance.request_phase("load_claims"):
-            claimed_slots = (
-                room_claims.get_claimed_slotnames_for_user_room(viewer_id, int(room["id"])) if viewer_id else set()
-            )
+            claimed_slots, entries = room_claims.get_slot_filter_claims(viewer_id, int(room["id"]))
         performance.set_request_workload_metric("claimed_slot_count", len(claimed_slots))
         room_table = room_view_context.build_admin_room_table(room, admin_mode, claimed_slots, filter_state=open_filter_state)
+        room_table["slot_groups"] = room_claims.build_slot_filter_groups(entries, viewer_id, room_table["finder_display_options"])
         room_table["current_route_endpoint"] = (
             "room_admin_marked" if admin_mode == "marked" else "room_admin_all"
         )
@@ -219,12 +212,10 @@ def render_room_view(
         claimed_slots: set[str] = set()
     else:
         with performance.request_phase("load_claims"):
-            claimed_slots = (
-                room_claims.get_claimed_slotnames_for_user_room(viewer_id, int(room["id"])) if viewer_id else set()
-            )
+            claimed_slots, entries = room_claims.get_slot_filter_claims(viewer_id, int(room["id"]))
         performance.set_request_workload_metric("claimed_slot_count", len(claimed_slots))
         public_endpoint = "room_user_marked" if is_user_marked else "room_user_all"
-    non_admin_redirect = _redirect_without_admin_query_params(room_seed, public_endpoint, False)
+    non_admin_redirect = _redirect_without_admin_query_params(room_seed, public_endpoint)
     if non_admin_redirect is not None:
         return non_admin_redirect
 
@@ -240,7 +231,6 @@ def render_room_view(
         room_table = room_view_context.build_public_collected_room_table(
             room,
             bool(room.get("is_admin")),
-            is_mobile_room_view,
             viewer_id,
             filter_state=filter_state,
         )
@@ -251,6 +241,7 @@ def render_room_view(
             is_admin_route=False,
             is_marked_mode=is_user_marked,
             include_receivers=False,
+            allow_logic=room.get("in_logic_visibility") in {"highlight_only", "show_all_in_logic"},
             redirect_endpoint=public_endpoint,
         )
         if open_filter_post_result is not None:
@@ -266,7 +257,6 @@ def render_room_view(
             room,
             claimed_slots,
             bool(room.get("is_admin")),
-            is_mobile_room_view,
             filter_state=open_filter_state,
             view_mode="marked" if is_user_marked else "all",
         )
@@ -278,6 +268,7 @@ def render_room_view(
             is_admin_route=False,
         )
 
+    room_table["slot_groups"] = room_claims.build_slot_filter_groups(entries, viewer_id, room_table["finder_display_options"])
     room_table["current_route_endpoint"] = public_endpoint
     room_table["admin_toggle_endpoint"] = "room_admin_marked" if is_user_marked else "room_admin_all"
     return _render_measured_room_template("room_public.html", room=room, room_table=room_table)
@@ -313,8 +304,7 @@ def build_room_live_data_response(room_seed: str):
         if not room:
             return jsonify({"ok": False}), 404
         is_admin = view.startswith("admin_")
-        mobile = request_hooks.is_smartphone_user_agent(request.headers.get("User-Agent", ""))
-        if is_private_room_blocked(room) or (is_admin and (not room.get("is_admin") or mobile)):
+        if is_private_room_blocked(room) or (is_admin and not room.get("is_admin")):
             return jsonify({"ok": False}), 403
         if room.get("room_status") not in {"ready", "stale"}:
             return jsonify({"ok": False}), 503
@@ -324,20 +314,21 @@ def build_room_live_data_response(room_seed: str):
                 table = room_view_context.build_admin_collected_room_table(room, viewer_id, filters)
             else:
                 table = room_view_context.build_public_collected_room_table(
-                    room, bool(room.get("is_admin")), mobile, viewer_id, filters,
+                    room, bool(room.get("is_admin")), viewer_id, filters,
                 )
             kind = "collected"
         else:
             with performance.request_phase("load_claims"):
-                claims = room_claims.get_claimed_slotnames_for_user_room(viewer_id, int(room["id"])) if viewer_id else set()
+                claims, entries = room_claims.get_slot_filter_claims(viewer_id, int(room["id"]))
             if is_admin:
                 table = room_view_context.build_admin_room_table(room, mode, claims, filters)
                 table["current_route_endpoint"] = "room_" + view
                 table["user_toggle_endpoint"] = "room_user_" + mode
             else:
-                table = room_view_context.build_public_room_table(room, claims, bool(room.get("is_admin")), mobile, filters, mode)
+                table = room_view_context.build_public_room_table(room, claims, bool(room.get("is_admin")), filters, mode)
                 table["current_route_endpoint"] = "room_" + view
                 table["admin_toggle_endpoint"] = "room_admin_" + mode
+            table["slot_groups"] = room_claims.build_slot_filter_groups(entries, viewer_id, table["finder_display_options"])
             kind = "admin" if is_admin else "public"
         context = {
             "room": room,
@@ -349,7 +340,9 @@ def build_room_live_data_response(room_seed: str):
         }
         with performance.request_phase("render_template"):
             fragments = {
-                part: current_app.jinja_env.get_template(f"partials/room_{kind}_{part}.html").render(**context)
+                part: current_app.jinja_env.get_template(
+                    "partials/room_heading.html" if part == "heading" else f"partials/room_{kind}_{part}.html"
+                ).render(**context)
                 for part in ("head", "rows", "summary", "heading", "limit")
             }
         after = room_sync.get_room_update_state(int(room["id"]))
@@ -366,10 +359,14 @@ def build_room_live_data_response(room_seed: str):
             "fragments": fragments,
             "show_summary": context["show_summary"],
             "sphere_max_bound": max(spheres, default=1),
+            "current_sphere": table.get("current_sphere"),
+            "show_logic": bool(table.get("show_logic")),
+            "filter_logic": table.get("filter_logic", "all"),
             "sphere_min": table.get("filter_sphere_min", ""),
             "sphere_max": table.get("filter_sphere_max", ""),
             "filter_options": table.get("filter_options", {}),
             "claimed_slots": table.get("claimed_slots", []),
+            "slot_groups": table["slot_groups"],
             "sort_by_options": table.get("sort_by_options", []),
             "show_progression_filter": kind == "collected" or bool(table.get("show_column_progression")),
             "progression_filter_html": (

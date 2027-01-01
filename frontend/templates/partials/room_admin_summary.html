@@ -1,8 +1,14 @@
-    <aside class="room-summary" style="position:fixed;top:96px;right:24px;width:320px;padding:12px;border:1px solid #334155;border-radius:10px;background:#0f172a;max-height:calc(100vh - 120px);overflow:auto;">
+    <aside class="room-summary">
       <h3 style="margin:0 0 10px;font-size:1.25rem;color:#e2e8f0;">Summary</h3>
-      <form id="summary-progress-form" method="post" action="{{ url_for(room_table.current_route_endpoint, room_seed=room.seed) }}" style="margin:0 0 12px;">
+      <form id="summary-progress-form" method="post" action="{{ url_for(room_table.current_route_endpoint, room_seed=room.seed) }}" style="display:flex;flex-wrap:wrap;gap:12px;margin:0 0 12px;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="filter_action" value="apply">
+        {% for value in room_table.filter_progression_values %}
+          <input type="hidden" name="filter_progression" value="{{ value }}">
+        {% endfor %}
+        {% if room_table.show_logic %}
+          <input type="hidden" name="filter_logic" value="{{ room_table.filter_logic }}">
+        {% endif %}
         <input type="hidden" name="filter_sphere_min" value="{{ room_table.filter_sphere_min }}">
         <input type="hidden" name="filter_sphere_max" value="{{ room_table.filter_sphere_max }}">
         <input type="hidden" name="sort_by" value="{{ room_table.sort_by }}">
@@ -17,6 +23,10 @@
         <label style="display:flex;align-items:center;gap:8px;color:#e2e8f0;font-size:0.9rem;">
           <input type="checkbox" name="summary_progression" value="1" {% if room_table.summary_progression %}checked{% endif %}>
           Progression
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;color:#e2e8f0;font-size:0.9rem;">
+          <input type="checkbox" name="summary_in_logic" value="1" {% if room_table.summary_in_logic %}checked{% endif %}>
+          In Logic
         </label>
       </form>
       <table style="width:100%;border-collapse:collapse;font-size:0.9rem;">

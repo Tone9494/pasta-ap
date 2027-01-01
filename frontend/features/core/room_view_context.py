@@ -52,6 +52,7 @@ def _mark_summary_slot_count_links(
     room_seed: str,
     max_clickable_sphere: int | None,
     progression_only: bool,
+    in_logic_only: bool = False,
     admin_view: bool = False,
     enabled: bool = True,
 ) -> dict[str, object]:
@@ -71,6 +72,8 @@ def _mark_summary_slot_count_links(
             query_parts = []
             if progression_only:
                 query_parts.append("progression=1")
+            if in_logic_only:
+                query_parts.append("in_logic=1")
             if admin_view:
                 query_parts.append("admin=1")
             slot_counts_url = url_for("room_sphere_slot_counts", room_seed=room_seed, sphere=sphere_value)
@@ -99,32 +102,28 @@ def build_admin_room_table(
     sort_dir = (str(state.get("sort_dir") or "asc")).strip().lower()
     selected_progressions = room_filters.normalize_progression_values(state.get("filter_progression_values"))
     show_marked_fillers_only = filler_scope == "marked"
+    show_logic = not show_marked_fillers_only
+    logic_filter = room_filters.normalize_logic_filter(state.get("filter_logic"), admin=True) if show_logic else "all"
     effective_filter_sphere_max = filter_sphere_max
     show_all_columns_in_admin_table = show_marked_fillers_only
     summary_progression = bool(state.get("summary_progression", False))
+    summary_in_logic = bool(state.get("summary_in_logic", False))
     show_column_progression = show_all_columns_in_admin_table or bool(room.get("show_column_progression"))
     show_column_receiver = show_all_columns_in_admin_table or bool(room.get("show_column_receiver"))
     show_column_item = show_all_columns_in_admin_table or bool(room.get("show_column_item"))
     view_metadata = state.get("_room_metadata")
-    if not (
-        isinstance(view_metadata, dict)
-        and isinstance(view_metadata.get("sphere_rows"), list)
-        and isinstance(view_metadata.get("filter_options"), dict)
-    ):
+    if view_metadata is None:
         with performance.request_phase("load_room_metadata"):
             view_metadata = room_metadata.get_room_view_metadata(
                 room_id,
                 filter_mode="marked" if show_marked_fillers_only else "open",
                 include_receivers=show_column_receiver,
+                include_summary_logic=summary_in_logic,
             )
     filter_options = view_metadata["filter_options"]
     selected_slots, include_mine, include_all_finders = room_filter_state.resolve_persisted_filter_finders(
-        state,
-        [str(v) for v in (filter_options.get("finders") or [])],
-        claimed_slots,
+        state, view_metadata, claimed_slots,
     )
-    effective_slots = selected_slots
-    effective_slots_for_query = [] if include_all_finders else effective_slots
     sort_by_options: list[tuple[str, str]] = [
         ("sphere", "Sphere"),
         ("finder", "Finder"),
@@ -149,8 +148,6 @@ def build_admin_room_table(
             effective_filter_sphere_max = str(max(available_spheres))
         if not state:
             selected_slots = [str(v) for v in (filter_options.get("finders") or []) if str(v).strip()]
-            effective_slots = selected_slots
-            effective_slots_for_query = []
             include_mine = False
             include_all_finders = bool(selected_slots)
     with performance.request_phase("load_rows"):
@@ -161,25 +158,23 @@ def build_admin_room_table(
             filter_sphere_min=filter_sphere_min,
             filter_sphere_max=effective_filter_sphere_max,
             filter_progression_values=effective_progression_filter_values,
-            filter_finders=effective_slots_for_query,
+            filter_finders=[] if include_all_finders else selected_slots,
             filter_match_receiver=show_column_receiver,
             allow_progression_filter=show_column_progression,
+            show_logic=show_logic,
+            logic_filter=logic_filter,
             view_mode="marked" if show_marked_fillers_only else "open",
         )
-    ui_filter_finders = (
-        [str(v) for v in (filter_options.get("finders") or []) if str(v).strip()]
-        if include_all_finders
-        else effective_slots
-    )
     finder_display_options = _order_collected_finders_for_display(
         [str(v) for v in (filter_options.get("finders") or [])],
-        ui_filter_finders,
+        selected_slots,
     )
     with performance.request_phase("load_sphere_summary"):
         summary = room_spheres.get_sphere_summary(
             room_id,
             summary_progression,
             include_checked_filler=True,
+            in_logic_only=summary_in_logic,
             sphere_rows=view_metadata["sphere_rows"],
         )
     performance.set_request_workload_metric("result_row_count", len(base_rows))
@@ -191,6 +186,7 @@ def build_admin_room_table(
         room_seed=str(room.get("seed") or ""),
         max_clickable_sphere=None,
         progression_only=summary_progression,
+        in_logic_only=summary_in_logic,
         admin_view=True,
         enabled=not show_marked_fillers_only,
     )
@@ -203,8 +199,10 @@ def build_admin_room_table(
         "sort_by_options": sort_by_options,
         "filter_sphere_min": filter_sphere_min,
         "filter_sphere_max": effective_filter_sphere_max,
+        "show_logic": show_logic,
+        "filter_logic": logic_filter,
         "filter_progression_values": effective_progression_filter_values,
-        "filter_finders": ui_filter_finders,
+        "filter_finders": selected_slots,
         "filter_finder_mine": include_mine,
         "filter_finder_all": include_all_finders,
         "claimed_slots": sorted(claimed_slots, key=lambda value: value.casefold()),
@@ -214,6 +212,7 @@ def build_admin_room_table(
         "progression_filter_labels": dict(room_filters.PROGRESSION_FILTER_LABELS),
         "finder_display_options": finder_display_options,
         "summary_progression": summary_progression,
+        "summary_in_logic": summary_in_logic,
         "show_column_progression": show_column_progression,
         "show_column_receiver": show_column_receiver,
         "show_column_item": show_column_item,
@@ -225,7 +224,6 @@ def build_public_room_table(
     room: dict,
     claimed_slots: set[str],
     is_admin_viewer: bool,
-    is_mobile_view: bool,
     filter_state: dict[str, object] | None = None,
     view_mode: str = "all",
 ) -> dict:
@@ -236,12 +234,19 @@ def build_public_room_table(
     if mode not in {"all", "marked"}:
         mode = "all"
     show_marked_fillers_only = mode == "marked"
-    with performance.request_phase("load_room_metadata"):
-        view_metadata = room_metadata.get_room_view_metadata(
-            room_id,
-            filter_mode="marked" if show_marked_fillers_only else "open",
-            include_receivers=False,
-        )
+    visibility = room.get("in_logic_visibility")
+    show_logic = not show_marked_fillers_only and visibility in {"highlight_only", "show_all_in_logic"}
+    extend_spheres = show_logic and visibility == "show_all_in_logic"
+    logic_filter = room_filters.normalize_logic_filter(state.get("filter_logic"), admin=False) if show_logic else "all"
+    view_metadata = state.get("_room_metadata")
+    if view_metadata is None:
+        with performance.request_phase("load_room_metadata"):
+            view_metadata = room_metadata.get_room_view_metadata(
+                room_id,
+                filter_mode="marked" if show_marked_fillers_only else "open",
+                include_receivers=False,
+                include_logic=extend_spheres,
+            )
     with performance.request_phase("calculate_auto_sphere"):
         auto_sphere_max = room_spheres.get_room_auto_sphere_max(
             room_id,
@@ -252,28 +257,26 @@ def build_public_room_table(
         if auto_sphere_max is None:
             auto_sphere_max = 0
     filter_sphere_min = (str(state.get("filter_sphere_min") or "")).strip()
-    filter_sphere_max = _apply_auto_sphere_limit(
-        (str(state.get("filter_sphere_max") or "")).strip(),
-        auto_sphere_max,
-    )
+    filter_sphere_max = str(state.get("filter_sphere_max") or "").strip()
     sort_by = (str(state.get("sort_by") or "sphere")).strip().lower()
     sort_dir = (str(state.get("sort_dir") or "asc")).strip().lower()
     filter_options = view_metadata["filter_options"]
-    filter_options = _apply_sphere_cap_to_filter_options(
-        filter_options,
-        str(auto_sphere_max) if auto_sphere_max is not None else "",
-    )
+    if not show_marked_fillers_only:
+        # The slider may reach later spheres. The SQL predicate still gates each individual check.
+        visible_max = auto_sphere_max
+        if extend_spheres:
+            visible_max = max(
+                (int(row["sphere"]) for row in view_metadata["sphere_rows"] if row.get("has_in_logic")),
+                default=0,
+            )
+            visible_max = max(auto_sphere_max, visible_max)
+        filter_options = _apply_sphere_cap_to_filter_options(filter_options, str(visible_max))
+        filter_sphere_max = _apply_auto_sphere_limit(filter_sphere_max, visible_max)
     selected_slots, include_mine, include_all_finders = room_filter_state.resolve_persisted_filter_finders(
-        state,
-        [str(v) for v in (filter_options.get("finders") or [])],
-        claimed_slots,
+        state, view_metadata, claimed_slots,
     )
-    effective_slots = selected_slots
-    effective_slots_for_query = [] if include_all_finders else effective_slots
     if show_marked_fillers_only and not state:
         selected_slots = [str(v) for v in (filter_options.get("finders") or []) if str(v).strip()]
-        effective_slots = selected_slots
-        effective_slots_for_query = []
         include_mine = False
         include_all_finders = bool(selected_slots)
     sort_by_options: list[tuple[str, str]] = [
@@ -295,20 +298,18 @@ def build_public_room_table(
             filter_sphere_min=filter_sphere_min,
             filter_sphere_max=filter_sphere_max,
             filter_progression_values=[],
-            filter_finders=effective_slots_for_query,
+            filter_finders=[] if include_all_finders else selected_slots,
             filter_match_receiver=False,
             allow_progression_filter=False,
             view_mode="marked" if show_marked_fillers_only else "open",
             prioritize_progression_fillers=False,
+            show_logic=show_logic,
+            logic_filter=logic_filter,
+            current_sphere=auto_sphere_max if extend_spheres else None,
         )
-    ui_filter_finders = (
-        [str(v) for v in (filter_options.get("finders") or []) if str(v).strip()]
-        if include_all_finders
-        else effective_slots
-    )
     finder_display_options = _order_collected_finders_for_display(
         [str(v) for v in (filter_options.get("finders") or [])],
-        ui_filter_finders,
+        selected_slots,
     )
     with performance.request_phase("load_sphere_summary"):
         summary = room_spheres.get_sphere_summary(
@@ -340,18 +341,20 @@ def build_public_room_table(
         "filter_sphere_min": filter_sphere_min,
         "filter_sphere_max": filter_sphere_max,
         "filter_progression_values": [],
-        "filter_finders": ui_filter_finders,
+        "filter_finders": selected_slots,
         "filter_finder_mine": include_mine,
         "filter_finder_all": include_all_finders,
         "user_view_mode": mode,
+        "show_logic": show_logic,
+        "filter_logic": logic_filter,
+        "current_sphere": auto_sphere_max if extend_spheres else None,
         "filler_scope": "marked" if show_marked_fillers_only else "all",
         "claimed_slots": sorted(claimed_slots, key=lambda value: value.casefold()),
         "filter_options": filter_options,
         "finder_display_options": finder_display_options,
         "summary_progression": False,
         "is_admin_user_view": is_admin_viewer,
-        "can_show_admin_view": bool(is_admin_viewer) and not is_mobile_view,
-        "is_mobile_view": is_mobile_view,
+        "can_show_admin_view": bool(is_admin_viewer),
         "user_summary_mode": user_summary_mode,
         "summary": summary,
     }
@@ -378,7 +381,7 @@ def _prepare_collected_room_table(
     filter_progression_values = room_filters.normalize_progression_values(state.get("filter_progression_values"))
     filter_slot_match = room_filters.normalize_slot_match(state.get("filter_slot_match"))
     with performance.request_phase("load_claims"):
-        claimed_slots = room_claims.get_claimed_slotnames_for_user_room(viewer_id, room_id) if viewer_id else set()
+        claimed_slots, entries = room_claims.get_slot_filter_claims(viewer_id, room_id)
     with performance.request_phase("load_room_metadata"):
         view_metadata = room_metadata.get_room_view_metadata(
             room_id,
@@ -387,13 +390,9 @@ def _prepare_collected_room_table(
             filter_spheres_all=True,
         )
         filter_options = view_metadata["filter_options"]
-    selected_finders, include_mine, include_all_finders = room_filter_state.resolve_persisted_filter_finders(
-        state,
-        [str(v) for v in (filter_options.get("finders") or [])],
-        claimed_slots,
+    selected_slots, include_mine, include_all_finders = room_filter_state.resolve_persisted_filter_finders(
+        state, view_metadata, claimed_slots,
     )
-    effective_finders = selected_finders
-    effective_finders_for_query = [] if include_all_finders else effective_finders
     with performance.request_phase("load_rows"):
         rows = room_queries.get_checked_masterdata_rows(
             room_id,
@@ -402,17 +401,12 @@ def _prepare_collected_room_table(
             filter_sphere_min,
             filter_sphere_max,
             filter_progression_values,
-            effective_finders_for_query,
+            [] if include_all_finders else selected_slots,
             filter_slot_match,
         )
-    ui_filter_finders = (
-        [str(v) for v in (filter_options.get("finders") or []) if str(v).strip()]
-        if include_all_finders
-        else effective_finders
-    )
     finder_display_options = _order_collected_finders_for_display(
         [str(v) for v in (filter_options.get("finders") or [])],
-        ui_filter_finders,
+        selected_slots,
     )
     return {
         "live_sphere_max": str(state.get("filter_sphere_max") or ""),
@@ -423,10 +417,11 @@ def _prepare_collected_room_table(
         "filter_sphere_min": filter_sphere_min,
         "filter_sphere_max": filter_sphere_max,
         "filter_progression_values": filter_progression_values,
-        "filter_finders": ui_filter_finders,
+        "filter_finders": selected_slots,
         "filter_finder_mine": include_mine,
         "filter_finder_all": include_all_finders,
         "filter_slot_match": filter_slot_match,
+        "slot_groups": room_claims.build_slot_filter_groups(entries, viewer_id, finder_display_options),
         "claimed_slots": sorted(claimed_slots, key=lambda value: value.casefold()),
         "filter_options": filter_options,
         "progression_filter_labels": dict(room_filters.PROGRESSION_FILTER_LABELS),
@@ -470,7 +465,6 @@ def build_admin_collected_room_table(room: dict, viewer_id: str, filter_state: d
 def build_public_collected_room_table(
     room: dict,
     is_admin_viewer: bool,
-    is_mobile_view: bool,
     viewer_id: str,
     filter_state: dict[str, object] | None = None,
 ) -> dict:
@@ -487,8 +481,7 @@ def build_public_collected_room_table(
         )
     table.update({
         "is_admin_user_view": is_admin_viewer,
-        "can_show_admin_view": bool(is_admin_viewer) and not is_mobile_view,
-        "is_mobile_view": is_mobile_view,
+        "can_show_admin_view": bool(is_admin_viewer),
         "user_summary_mode": user_summary_mode,
         "summary": summary,
         "admin_toggle_endpoint": "room_admin_collected",

@@ -31,10 +31,12 @@ def _build_sphere_summary(
     progression_only: bool,
     include_checked_filler: bool,
     *,
+    in_logic_only: bool = False,
     user_summary_mode: str = "standard",
     minimal_sphere_shown: int | None = None,
 ) -> dict[str, object]:
     total_field = "progression_total_checks" if progression_only else "total_checks"
+    logic_open_field = "progression_in_logic_open_checks" if progression_only else "in_logic_open_checks"
     if progression_only:
         found_field = "progression_found_checks" if include_checked_filler else "progression_checked_checks"
     else:
@@ -46,7 +48,10 @@ def _build_sphere_summary(
     for row in sphere_rows:
         sphere_value = int(row["sphere"])
         found_value = int(row.get(found_field) or 0)
-        total_value = int(row.get(total_field) or 0)
+        if in_logic_only:
+            total_value = found_value + int(row[logic_open_field])
+        else:
+            total_value = int(row.get(total_field) or 0)
         if total_value <= 0:
             continue
         summary_rows.append(
@@ -176,6 +181,7 @@ def get_sphere_summary(
     include_checked_filler: bool = False,
     *,
     sphere_rows: list[dict[str, object]] | None = None,
+    in_logic_only: bool = False,
     user_summary_mode: str = "standard",
     minimal_sphere_shown: int | None = None,
 ) -> dict[str, object]:
@@ -189,6 +195,7 @@ def get_sphere_summary(
             filter_mode="open",
             include_receivers=False,
             include_filter_options=False,
+            include_summary_logic=in_logic_only,
         )
         metadata_rows = metadata["sphere_rows"]
 
@@ -196,6 +203,7 @@ def get_sphere_summary(
         metadata_rows,
         progression_only=progression_only,
         include_checked_filler=include_checked_filler,
+        in_logic_only=in_logic_only,
         user_summary_mode=normalize_user_summary_mode(user_summary_mode),
         minimal_sphere_shown=minimal_sphere_shown,
     )
@@ -205,6 +213,7 @@ def get_open_slot_counts_for_sphere(
     room_id: int,
     sphere: int,
     progression_only: bool = False,
+    in_logic_only: bool = False,
 ) -> list[dict[str, object]]:
     if int(room_id) < 1 or int(sphere) < 1:
         return []
@@ -216,6 +225,10 @@ def get_open_slot_counts_for_sphere(
     ]
     if progression_only:
         where_parts.append("(masterdata.progression & 1) <> 0")
+    source = room_tables.master_table_name(room_id)
+    if in_logic_only:
+        source = "room_items_logic"
+        where_parts.append("masterdata.in_logic")
     where_clause = " AND ".join(where_parts)
 
     query = text(
@@ -223,7 +236,7 @@ def get_open_slot_counts_for_sphere(
         SELECT
             finder.player_slotname AS finder,
             COUNT(*) AS open_checks
-        FROM "{room_tables.master_table_name(room_id)}" masterdata
+        FROM "{source}" masterdata
         JOIN room_players finder ON finder.id = masterdata.finder_player_id
         WHERE {where_clause}
         GROUP BY finder.player_slotname

@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from database import room_tables
 from database.db import session_scope
+from features.core import room_filters
 
 
 logger = logging.getLogger(__name__)
@@ -51,14 +52,14 @@ def resolve_roundup_sphere_range(
     if sphere_max_limit_high < sphere_max_limit_low:
         sphere_max_limit_high = sphere_max_limit_low
 
-    sphere_min_value = 1
-    if sphere_min_raw.isdigit():
-        sphere_min_value = int(sphere_min_raw)
+    sphere_min_value = room_filters.parse_sphere_filter(sphere_min_raw)
+    if sphere_min_value is None:
+        sphere_min_value = 1
     sphere_min_value = max(sphere_min_limit_low, min(sphere_min_value, sphere_min_limit_high))
 
-    sphere_max_value = default_sphere_value
-    if sphere_max_raw.isdigit():
-        sphere_max_value = int(sphere_max_raw)
+    sphere_max_value = room_filters.parse_sphere_filter(sphere_max_raw)
+    if sphere_max_value is None:
+        sphere_max_value = default_sphere_value
     sphere_max_value = max(sphere_max_limit_low, min(sphere_max_value, sphere_max_limit_high))
 
     return {
@@ -79,72 +80,96 @@ def format_roundup_text(
     *,
     ping_format: str,
     show_slot_check_counts: bool,
+    sphere_logic: str = "disabled",
+    sort_by: str = "discord_name",
 ) -> str:
     found_checks = roundup_data["found_checks"]
     total_checks = roundup_data["total_checks"]
     unfound_checks = roundup_data["unfound_checks"]
     open_slots_count = roundup_data["open_slots_count"]
-    open_slotnames = roundup_data["open_slotnames"]
     found_percentage_hundredths = 0 if total_checks <= 0 else (found_checks * 10_000) // total_checks
     found_percentage_text = (
         f"{found_percentage_hundredths // 100}.{found_percentage_hundredths % 100:02d}"
     )
-    slotname_list_text = ", ".join(open_slotnames) if open_slotnames else "None"
-    if sphere_min_value == sphere_max_value:
-        checks_done_prefix = f"Checks done in Sphere {sphere_min_value}: "
-        missing_checks_prefix = f"Number of missing checks in Sphere {sphere_min_value}: "
+    if sphere_logic == "all_spheres":
+        scope = "all spheres"
+    elif sphere_min_value == sphere_max_value:
+        scope = f"Sphere {sphere_min_value}"
     else:
-        checks_done_prefix = f"Checks done in Spheres {sphere_min_value} to {sphere_max_value}: "
-        missing_checks_prefix = f"Number of missing checks in Spheres {sphere_min_value} to {sphere_max_value}: "
-    roundup_output_text = (
-        f"{checks_done_prefix}{found_checks}/{total_checks} ({found_percentage_text}%)\n\n"
-        f"{missing_checks_prefix}{unfound_checks} checks in {open_slots_count} slots\n\n"
-        f"Unique Slotnames in the list for these spheres: {slotname_list_text}"
+        scope = f"Spheres {sphere_min_value} to {sphere_max_value}"
+    slot_scope = "all spheres" if sphere_logic == "all_spheres" else "selected spheres"
+    summary = (
+        f"Checks done in {scope}: {found_checks}/{total_checks} ({found_percentage_text}%)\n\n"
+        f"Number of missing checks in {scope}: {unfound_checks} checks in {open_slots_count} slots\n\n"
     )
-    if ping_format == "grouped":
-        ping_user_ids = [str(value) for value in (roundup_data.get("ping_user_ids") or [])]
-        unclaimed_slotnames = [str(value) for value in (roundup_data.get("unclaimed_slotnames") or [])]
-        if ping_user_ids:
-            ping_list_text = ", ".join(f"<@{discord_id}>" for discord_id in ping_user_ids)
-            roundup_output_text += (
-                f"\n\nPlayers with checks left in selected spheres: {ping_list_text}"
-            )
-        if unclaimed_slotnames:
-            roundup_output_text += (
-                f"\n\nUnclaimed Slots with checks left in selected spheres: {', '.join(unclaimed_slotnames)}"
-            )
-    elif ping_format in {"per_slot", "per_slot_grouped"}:
-        open_check_counts = roundup_data.get("open_check_counts") or {}
-        claimed_rows = list(roundup_data.get("claimed_rows") or [])
-        unclaimed_slotnames = [str(value) for value in (roundup_data.get("unclaimed_slotnames") or [])]
-        slot_lines: list[str] = []
-        slotnames_by_user: dict[str, list[str]] = {}
-        for row in claimed_rows:
-            slotname = str(row.get("slotname") or "").strip()
-            discord_id = str(row.get("discord_id") or "").strip()
-            if not slotname or not discord_id:
-                continue
-            if ping_format == "per_slot_grouped":
-                slotnames_by_user.setdefault(discord_id, []).append(slotname)
-            else:
-                count_text = f"({open_check_counts.get(slotname, 0)}) " if show_slot_check_counts else ""
-                slot_lines.append(f"{slotname} {count_text}<@{discord_id}>")
-        for discord_id, slotnames in slotnames_by_user.items():
-            open_checks = sum(open_check_counts.get(slotname, 0) for slotname in slotnames)
-            count_text = f"({open_checks}) " if show_slot_check_counts else ""
-            slot_lines.append(f"{', '.join(slotnames)} {count_text}<@{discord_id}>")
-        slot_lines.extend(
-            f"{slotname} ({open_check_counts.get(slotname, 0)})" if show_slot_check_counts else slotname
-            for slotname in unclaimed_slotnames
-        )
-        slot_block = "\n".join(slot_lines) if slot_lines else "None"
-        roundup_output_text = (
-            f"{checks_done_prefix}{found_checks}/{total_checks} ({found_percentage_text}%)\n\n"
-            f"{missing_checks_prefix}{unfound_checks} checks in {open_slots_count} slots\n\n"
-            f"Unique slots with checks left in selected spheres:\n{slot_block}"
-        )
+    if sphere_logic in {"selected_range", "all_spheres"}:
+        summary = f"Sphere Logic applies only to missing checks.\n\n{summary}"
+    counts = roundup_data.get("open_check_counts") or {}
+    by_checks = sort_by == "open_checks"
 
-    return roundup_output_text
+    def slot_count(slotname: str) -> int:
+        return counts.get(slotname, 0)
+
+    def with_count(label: str, count: int) -> str:
+        return f"{label} ({count})" if show_slot_check_counts else label
+
+    def slot_labels(names: list[str]) -> list[str]:
+        if by_checks:
+            names = sorted(names, key=slot_count, reverse=True)
+        return [with_count(name, slot_count(name)) for name in names]
+
+    # Stable sorts keep the reader's alphabetical order for equal counts.
+    if ping_format not in {"per_slot", "per_slot_grouped"}:
+        slotname_list_text = ", ".join(slot_labels(roundup_data["open_slotnames"])) or "None"
+        summary += f"Unique Slotnames in the list for these spheres: {slotname_list_text}"
+        if ping_format != "grouped":
+            return summary
+
+    claimed_rows = roundup_data["claimed_rows"]
+    # Keep the count and sort name independent of the copyable text.
+    slot_lines: list[tuple[int, str, str]] = []
+    if ping_format == "per_slot":
+        for row in claimed_rows:
+            name = row["slotname"]
+            count = slot_count(name)
+            display_name = row.get("display_name") or row["discord_id"]
+            slot_lines.append((count, display_name, f"{with_count(name, count)} <@{row['discord_id']}>"))
+    else:
+        slotnames_by_user: dict[str, list[str]] = {}
+        display_names: dict[str, str] = {}
+        for row in claimed_rows:
+            user_id = row["discord_id"]
+            slotnames_by_user.setdefault(user_id, []).append(row["slotname"])
+            display_names[user_id] = row.get("display_name") or user_id
+        user_counts = {
+            discord_id: sum(slot_count(name) for name in names)
+            for discord_id, names in slotnames_by_user.items()
+        }
+        if ping_format == "grouped":
+            user_ids = roundup_data["ping_user_ids"]
+            if by_checks:
+                user_ids = sorted(user_ids, key=lambda user_id: user_counts.get(user_id, 0), reverse=True)
+            pings = [f"<@{user_id}>" for user_id in user_ids]
+            unclaimed_labels = slot_labels(roundup_data["unclaimed_slotnames"])
+            if pings:
+                summary += f"\n\nPlayers with checks left in {slot_scope}: {', '.join(pings)}"
+            if unclaimed_labels:
+                summary += f"\n\nUnclaimed Slots with checks left in {slot_scope}: {', '.join(unclaimed_labels)}"
+            return summary
+        for user_id, slotnames in slotnames_by_user.items():
+            if by_checks:
+                slotnames.sort(key=slot_count, reverse=True)
+            names = ", ".join(slotnames)
+            count = user_counts[user_id]
+            slot_lines.append((count, display_names[user_id], f"{with_count(names, count)} <@{user_id}>"))
+
+    for name in roundup_data["unclaimed_slotnames"]:
+        count = slot_count(name)
+        slot_lines.append((count, name, with_count(name, count)))
+    if by_checks:
+        slot_lines.sort(key=lambda line: (-line[0], line[1].casefold(), line[1]))
+    slot_block = "\n".join(line for _, _, line in slot_lines) or "None"
+    return summary + f"Unique slots with checks left in {slot_scope}:\n{slot_block}"
 
 
 def _empty_roundup_data() -> RoundupData:
@@ -161,7 +186,9 @@ def _empty_roundup_data() -> RoundupData:
     }
 
 
-def get_roundup_data(room_id: int, sphere_min: int, sphere_max: int) -> RoundupData:
+def get_roundup_data(
+    room_id: int, sphere_min: int, sphere_max: int, *, sphere_logic: str = "disabled",
+) -> RoundupData:
     room_id_value = int(room_id)
     if room_id_value < 1:
         return _empty_roundup_data()
@@ -171,18 +198,28 @@ def get_roundup_data(room_id: int, sphere_min: int, sphere_max: int) -> RoundupD
     if sphere_max_value < sphere_min_value:
         sphere_min_value, sphere_max_value = sphere_max_value, sphere_min_value
 
+    source = room_tables.master_table_name(room_id_value)
+    conditions = ["room_id = :room_id"]
+    params = {"room_id": room_id_value}
+    if sphere_logic != "all_spheres":
+        conditions.append("sphere BETWEEN :sphere_min AND :sphere_max")
+        params.update(sphere_min=sphere_min_value, sphere_max=sphere_max_value)
+    found = "check_status IN ('Filler', 'Bugged', 'Release', 'Checked')"
+    if sphere_logic in {"selected_range", "all_spheres"}:
+        source = "room_items_logic"
+        conditions.append(f"({found} OR (check_status = 'Open' AND in_logic))")
+
     query = text(
         f"""
         WITH filtered_items AS MATERIALIZED (
             SELECT check_status, finder_player_id
-            FROM "{room_tables.master_table_name(room_id_value)}"
-            WHERE room_id = :room_id AND sphere >= :sphere_min
-              AND sphere <= :sphere_max
+            FROM "{source}"
+            WHERE {" AND ".join(conditions)}
         ),
         stats AS (
             SELECT
                 COUNT(*) AS total_checks,
-                COUNT(*) FILTER (WHERE check_status IN ('Filler', 'Bugged', 'Release', 'Checked')) AS found_checks,
+                COUNT(*) FILTER (WHERE {found}) AS found_checks,
                 COUNT(*) FILTER (WHERE check_status = 'Open') AS unfound_checks
             FROM filtered_items
         ),
@@ -222,14 +259,7 @@ def get_roundup_data(room_id: int, sphere_min: int, sphere_max: int) -> RoundupD
 
     try:
         with session_scope() as db_session:
-            rows = db_session.execute(
-                query,
-                {
-                    "room_id": room_id_value,
-                    "sphere_min": sphere_min_value,
-                    "sphere_max": sphere_max_value,
-                },
-            ).mappings().all()
+            rows = db_session.execute(query, params).mappings().all()
     except Exception:
         logger.warning("Could not load roundup data for room_id=%s", room_id_value, exc_info=True)
         return _empty_roundup_data()

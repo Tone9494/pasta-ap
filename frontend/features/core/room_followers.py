@@ -97,7 +97,11 @@ def get_room_follower_admin_entries(room_id: int) -> list[dict]:
         LEFT JOIN discord_users du ON du.discord_id = trf.discord_user
         WHERE trf.room_id = :room_id
         ORDER BY
-            CASE WHEN trf.discord_user = tl.created_by_discord_id THEN 0 ELSE 1 END ASC,
+            CASE
+                WHEN trf.discord_user = tl.created_by_discord_id THEN 0
+                WHEN trf.is_admin THEN 1
+                ELSE 2
+            END,
             LOWER(COALESCE(NULLIF(BTRIM(du.global_name), ''), du.username, trf.discord_user)) ASC,
             trf.discord_user ASC
         """

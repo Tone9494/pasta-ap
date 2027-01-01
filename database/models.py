@@ -98,6 +98,10 @@ class TrackerRoomOptions(Base):
         CheckConstraint("view_revision >= 0", name="ck_room_options_view_revision"),
         CheckConstraint("NOT (is_private AND is_link_only)", name="ck_room_options_visibility"),
         CheckConstraint(
+            "in_logic_visibility IN ('disabled', 'highlight_only', 'show_all_in_logic')",
+            name="ck_room_options_in_logic_visibility",
+        ),
+        CheckConstraint(
             "user_summary_mode IN ('standard', 'group_spheres', 'hidden')",
             name="ck_room_options_user_summary_mode",
         ),
@@ -122,6 +126,9 @@ class TrackerRoomOptions(Base):
     is_link_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     user_summary_mode: Mapped[str] = mapped_column(
         String(32), nullable=False, default="standard", server_default="standard",
+    )
+    in_logic_visibility: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="show_all_in_logic", server_default="show_all_in_logic",
     )
     room_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     admin_password: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -181,6 +188,8 @@ class TrackerRoomPlayer(Base):
     )
     player_slot_id: Mapped[int] = mapped_column(Integer, nullable=False)
     tracker_collected_locations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    in_logic_sphere: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    in_logic_blocker_item_id: Mapped[int | None] = mapped_column(BIGINT, nullable=True)
     player_slotname: Mapped[str] = mapped_column(String(255), nullable=False)
     slot_alias: Mapped[str | None] = mapped_column(String(255), nullable=True)
     game: Mapped[str] = mapped_column(String(255), nullable=False)

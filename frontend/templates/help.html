@@ -99,10 +99,13 @@
 
       <h3>Claim your slots</h3>
       <ol>
-        <li>Open <strong>Claim your Slots</strong> in the room.</li>
+        <li>Open <strong>Claim Slots</strong> in the room.</li>
         <li>
-          Choose an available slot under <strong>All</strong>. You can claim more than one
-          slot. Slots claimed by another user show their owner and cannot be claimed.
+          Choose an available slot under <strong>All</strong>. Check the slot name and
+          select <strong>Claim</strong> to confirm. Claim has keyboard focus, so Enter
+          confirms the selection. Use <strong>Abort</strong>, press Escape or click
+          outside the dialog to cancel. You can claim more than one slot.
+          Slots claimed by another user show their owner and cannot be claimed.
         </li>
         <li>
           Your claims appear under <strong>My Slots</strong>. Use the <strong>X</strong>
@@ -129,20 +132,52 @@
       <ul>
         <li>
           <strong>Open:</strong> locations that are still open. User View shows locations
-          through the room's current sphere.
+          through the room's current sphere. Room admins can also include later In Logic checks.
         </li>
         <li>
-          <strong>Show marked Fillers:</strong> locations marked as Filler or Bugged,
-          also limited to the current sphere in User View.
+          <strong>Marked:</strong> locations marked as Filler or Bugged across all spheres.
         </li>
         <li>
           <strong>Collected:</strong> locations reported as checked, together with checks
           released through PASTA. Released checks can appear here before tracker confirmation.
         </li>
       </ul>
-      <p>Use the room's navigation buttons to switch between these views.</p>
+      <p>
+        Use the Open, Collected and Marked tabs to switch views. On smaller screens,
+        tap <strong>Menu</strong> for site navigation and <strong>Filters</strong>
+        to change the list. A blue dot on Filters indicates an active filter.
+        When space is limited, each check appears as a card.
+      </p>
+      <p>
+        When space allows, the filters stay visible above the list and the summary
+        appears on the right if available. On narrower screens, both panels start
+        closed. Choose <strong>Filters</strong> or <strong>Summary</strong> to open
+        one panel at a time. Choose the same button again to close it. Switching
+        panels keeps your pending filter changes.
+      </p>
+
+      <p>
+        In the Admin View summary for Open and Marked, select <strong>In Logic</strong>
+        to count only reachable open locations under <strong>Unfound</strong>.
+        <strong>Found</strong> stays the same. <strong>Total</strong> adds the two counts.
+        Combine this with <strong>Progression</strong> to count only progression items
+        in all three columns. The Open slot details use the same selection.
+        These options leave the location list unchanged.
+      </p>
 
       <h3>Filter the location list</h3>
+      <p>
+        <strong>Open Checks Shown</strong> counts the locations in the filtered Open list,
+        up to 5,000. When logic indicators are visible, <strong>In Sphere Logic</strong>
+        counts how many of those locations have a green ring.
+      </p>
+      <p>
+        In Open, a green ring beside a sphere marks an <strong>In Logic</strong> location.
+        PASTA estimates reachability from the finder's missing progression items, including
+        shared ItemLink items. An unmarked location may still be reachable in the game.
+        Use <strong>In Logic Only</strong> to show just the locations with a green ring.
+        Admin View also offers <strong>Out of Logic Only</strong>.
+      </p>
       <ul>
         <li>
           Choose <strong>Sort by</strong> and <strong>Direction</strong>, and narrow the
@@ -150,8 +185,16 @@
         </li>
         <li>
           Open <strong>Slots</strong> and select the slots you want. The search field matches
-          any part of a slot name and ignores case. Closing the list clears the search;
-          selected slots stay selected, including those hidden by the search.
+          any part of a slot name and ignores case. Closing the list or switching tabs
+          clears the search and keeps your selection.
+        </li>
+        <li>
+          When signed in, switch to <strong>Users</strong> to search by player name.
+          Select a user to add all their available slots, or uncheck them to remove
+          those slots. The number shows how many slots they have in this view.
+          A dash means some of their slots are selected. Choose <strong>Unclaimed</strong>
+          for available slots without an owner. You can fine-tune the selection in
+          <strong>Slots</strong> before choosing <strong>Apply</strong>.
         </li>
         <li>
           Inside the slot list, <strong>All</strong> toggles every slot and
@@ -172,8 +215,10 @@
       </ul>
       <p>
         Applied Open and Collected filters are shared for the room across User and Admin
-        View. Marked-view filters apply to the current page only; opening that view again
-        starts with all slots selected.
+        View. Each view lists the slots available there. If none of your selected
+        slots match, the list shows no checks. Choose <strong>Clear</strong> to
+        reset your filters. Marked filters apply to the current page only.
+        Opening Marked again selects all available slots.
       </p>
 
       <h3>Mark a location as Filler or Bugged</h3>
@@ -187,7 +232,7 @@
           a problematic location, or <strong>No</strong> to cancel.
         </li>
         <li>
-          Find these locations under <strong>Show marked Fillers</strong>. Bugged locations
+          Find these locations under <strong>Marked</strong>. Bugged locations
           are shown in violet. Use the trash-can button there to return one of your
           locations to Open.
         </li>
@@ -233,8 +278,15 @@
       <ul>
         <li><strong>Roomname:</strong> the name shown in the room and on the dashboard.</li>
         <li>
-          <strong>Current Sphere:</strong> User View includes locations through at least the
+          <strong>Current Sphere:</strong> User Open includes locations through at least the
           selected sphere. This range can advance as the room progresses.
+        </li>
+        <li>
+          <strong>In Sphere Logic Visibility:</strong> controls User Open. <strong>Disabled</strong>
+          hides the rings and filter. <strong>Highlight Only</strong> enables both within the
+          current sphere range. <strong>Show All In Logic</strong> also includes In Logic
+          checks in later spheres for everyone who can view the room. This is the default
+          for new rooms. Your own sphere filters still apply.
         </li>
         <li>
           <strong>User Summary:</strong> choose <strong>Standard</strong> for the sphere
@@ -261,9 +313,10 @@
 
       <h3>Manage admins and slot claims</h3>
       <p>
-        In <strong>Manage Admins</strong>, choose <strong>Make admin</strong> beside an
-        existing follower or <strong>Remove admin</strong> to revoke that role. Room admins
-        can manage these roles; the creator's role is locked and cannot be removed.
+        <strong>Manage Admins</strong> lists the creator first, followed by admins and
+        then other followers. Each group is sorted alphabetically by display name.
+        Choose <strong>Make admin</strong> beside a follower or <strong>Remove admin</strong>
+        to revoke that role. The creator's role is locked.
       </p>
       <p>
         In <strong>Manage Claims</strong>, use <strong>X</strong> beside a slot to remove its
@@ -283,11 +336,11 @@
 
       <h3>Review marked locations</h3>
       <p>
-        Choose <strong>Show Admin View</strong> in the room to see locations across all
+        Choose <strong>Admin View</strong> in the room to see locations across all
         available spheres. Admins can mark locations without claiming their finder slots.
       </p>
       <p>
-        Open <strong>Show marked Fillers</strong> in Admin View and use a location's
+        Open <strong>Marked</strong> in Admin View and use a location's
         trash-can button to review it. <strong>Confirm</strong> keeps its existing marking;
         <strong>Reject</strong> returns it to Open. Bugged locations remain violet, while
         other marked progression locations are highlighted in red.
@@ -295,10 +348,36 @@
 
       <h3>Prepare a roundup</h3>
       <p>
-        In <strong>Roundup</strong>, choose the minimum and maximum sphere to summarize.
+        In <strong>Roundup</strong>, choose a sphere range and a <strong>Sphere Logic</strong> mode.
+      </p>
+      <ul>
+        <li><strong>Disabled</strong> is the default. It includes all checks in the selected range.</li>
+        <li><strong>In Sphere Logic – Selected Range</strong> counts only open checks in logic
+          between the minimum and maximum spheres, including both limits.</li>
+        <li><strong>In Sphere Logic – All Spheres</strong> counts open checks in logic across
+          the entire room. Switch back to restore your selected range.</li>
+      </ul>
+      <p>
+        Both logic modes keep all found checks in scope. The total adds found checks
+        and matching open checks. Only matching open checks contribute to slot counts and pings.
+      </p>
+      <p>
         Select a ping format for plain text, grouped pings, individual slots or slots
-        grouped by user. You can include the number of checks per slot. Use
-        <strong>Copy to Clipboard</strong> to copy the result for sharing.
+        grouped by user. <strong>Sort by</strong> defaults to <strong>Discord Name</strong>.
+        Lists without pings use slot names. Choose <strong>Open Checks</strong> to
+        put the largest counts first. In both per-slot formats, this places
+        unclaimed slots among claimed entries. Ties use the player's Discord
+        name or the unclaimed slot's name. With <strong>Discord Name</strong>,
+        unclaimed slots appear at the end.
+      </p>
+      <p>
+        Enable <strong>Show open check counts</strong> to show each slot's count
+        after its name, including in <strong>No Pings</strong> and <strong>Group pings</strong>.
+        With <strong>Ping for every Slot grouped</strong>, each player gets one
+        total after the last slot name, before the Discord mention. Unclaimed
+        slots show their own counts. Sorting works even when counts are hidden.
+        Use <strong>Copy to Clipboard</strong>
+        to copy the result for sharing.
       </p>
 
       <h3>Release checks</h3>

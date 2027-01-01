@@ -31,17 +31,13 @@
       }
     }
   </style>
-  <section class="card" style="max-width:1100px;margin:0 auto;position:relative;">
-    <a
-      class="btn nav"
-      href="{{ url_for('room_admin_all', room_seed=room.seed) }}"
-      style="position:absolute;top:16px;right:16px;"
-    >Go to Room</a>
-    <h2 style="margin:0;text-align:center;font-size:2rem;font-weight:800;">
-      Manage {{ room.room_name_display }}
-    </h2>
+  <section class="card manage-card" style="max-width:1100px;margin:0 auto;position:relative;">
+    <div class="manage-heading">
+      <h2>Manage {{ room.room_name_display }}</h2>
+      <a class="btn nav" href="{{ url_for('room_admin_all', room_seed=room.seed) }}">Go to Room</a>
+    </div>
 
-    <div style="margin-top:18px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+    <div class="manage-tabs">
       <a
         class="btn nav"
         href="{{ url_for('manage_room', room_seed=room.seed) }}"
@@ -108,6 +104,26 @@
           {% endif %}
         </select>
         <span style="color:#94a3b8;">(Only in User View)</span>
+      </div>
+      <div style="margin-top:12px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
+        <label for="in-logic-visibility" style="color:#e2e8f0;flex:0 1 300px;">In Sphere Logic Visibility</label>
+        <div style="flex:1 1 350px;">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <select id="in-logic-visibility" name="in_logic_visibility" aria-describedby="in-logic-visibility-description"
+                    style="padding:8px 10px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:8px;">
+              {% set logic_mode = room.in_logic_visibility|default('disabled') %}
+              <option value="disabled" {% if logic_mode == 'disabled' %}selected{% endif %}>Disabled</option>
+              <option value="highlight_only" {% if logic_mode == 'highlight_only' %}selected{% endif %}>Highlight Only</option>
+              <option value="show_all_in_logic" {% if logic_mode == 'show_all_in_logic' %}selected{% endif %}>Show All In Logic</option>
+            </select>
+            <span style="color:#94a3b8;">(Only in User View)</span>
+          </div>
+          <p id="in-logic-visibility-description" style="margin:6px 0 0;color:#94a3b8;font-size:0.9rem;line-height:1.5;">
+            <strong>Disabled</strong> – Hides In Logic indicators and filters.<br>
+            <strong>Highlight Only</strong> – Highlights In Logic checks within the configured sphere limit.<br>
+            <strong>Show All In Logic</strong> – Also displays In Logic checks beyond the configured sphere limit.
+          </p>
+        </div>
       </div>
       <div style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
         <label for="user-summary-mode-select" style="color:#e2e8f0;min-width:300px;">User Summary</label>
@@ -477,7 +493,7 @@
       </div>
       <div data-cheesy-results style="margin-top:10px;border:1px solid #334155;border-radius:10px;overflow:hidden;">
         {% for member in room_admin_followers %}
-        <div style="display:grid;grid-template-columns:minmax(160px, 1fr) 110px auto;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid #1e293b;">
+        <div class="admin-member">
           <div style="color:#e2e8f0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;">{{ member.display_name }}</div>
           <div style="color:#94a3b8;">
             {% if member.is_creator %}Creator{% elif member.is_admin %}Admin{% else %}Follower{% endif %}
@@ -516,7 +532,7 @@
       <p style="margin:0 0 8px;color:#93c5fd;font-weight:700;">Your claims</p>
       {% endif %}
       <div style="overflow-x:auto;">
-        <table style="width:100%;border-collapse:collapse;font-size:0.95rem;">
+        <table class="account-table" style="width:100%;border-collapse:collapse;font-size:0.95rem;">
           <thead>
             <tr style="border-bottom:1px solid #334155;color:#cbd5e1;">
               <th style="text-align:left;padding:8px;">Username</th>
@@ -611,23 +627,41 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <p style="margin:6px 0 0;">The current sphere in the selected room is {{ current_sphere_text }}.</p>
         <p style="margin:18px 0 10px;">Choose the minimum and maximum sphere for the roundup.</p>
-        <div style="display:flex;flex-wrap:nowrap;align-items:center;gap:16px;margin-bottom:20px;">
+        {% set sphere_logic = sphere_logic|default('disabled') %}
+        {% set all_spheres = sphere_logic == 'all_spheres' %}
+        {% if all_spheres %}
+          <input type="hidden" name="sphere_min" value="{{ sphere_min_value }}">
+          <input type="hidden" name="sphere_max" value="{{ sphere_max_value }}">
+        {% endif %}
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px;margin-bottom:20px;{% if all_spheres %}opacity:0.65;{% endif %}">
           <div style="display:flex;align-items:center;gap:8px;">
             <label for="sphere_min" style="margin:0;">Minimum</label>
-            <select id="sphere_min" name="sphere_min" style="width:8rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+            <select id="sphere_min" name="sphere_min" {% if all_spheres %}disabled{% endif %} style="width:8rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
               {% for value in range(sphere_min_limit_low, sphere_min_limit_high + 1) %}
-              <option value="{{ value }}" {% if value == sphere_min_value %}selected{% endif %}>{{ value }}</option>
+              <option value="{{ value }}" {% if value == (sphere_min_limit_low if all_spheres else sphere_min_value) %}selected{% endif %}>{{ value }}</option>
               {% endfor %}
             </select>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <label for="sphere_max" style="margin:0;">Maximum</label>
-            <select id="sphere_max" name="sphere_max" style="width:8rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+            <select id="sphere_max" name="sphere_max" {% if all_spheres %}disabled{% endif %} style="width:8rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
               {% for value in range(sphere_max_limit_low, sphere_max_limit_high + 1) %}
-              <option value="{{ value }}" {% if value == sphere_max_value %}selected{% endif %}>{{ value }}</option>
+              <option value="{{ value }}" {% if value == (sphere_max_limit_high if all_spheres else sphere_max_value) %}selected{% endif %}>{{ value }}</option>
               {% endfor %}
             </select>
           </div>
+        </div>
+        <div style="margin-top:10px;">
+          <label for="sphere_logic" style="display:block;margin-bottom:6px;">Sphere Logic</label>
+          <select id="sphere_logic" name="sphere_logic" aria-describedby="sphere-logic-description"
+                  style="max-width:100%;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+            <option value="disabled" {% if sphere_logic == "disabled" %}selected{% endif %}>Disabled</option>
+            <option value="selected_range" {% if sphere_logic == "selected_range" %}selected{% endif %}>In Sphere Logic – Selected Range</option>
+            <option value="all_spheres" {% if all_spheres %}selected{% endif %}>In Sphere Logic – All Spheres</option>
+          </select>
+          <p id="sphere-logic-description" style="margin:6px 0 0;color:#94a3b8;font-size:0.9rem;">
+            Sphere Logic filters missing checks, slots and pings. Found checks always count within the selected scope.
+          </p>
         </div>
         <div style="margin-top:10px;">
           <label for="ping_format" style="display:block;margin-bottom:6px;">Select ping format</label>
@@ -638,10 +672,17 @@
             <option value="per_slot_grouped" {% if ping_format == "per_slot_grouped" %}selected{% endif %}>Ping for every Slot grouped</option>
           </select>
         </div>
-        <div style="margin-top:10px;" {% if ping_format not in ["per_slot", "per_slot_grouped"] %}hidden{% endif %}>
+        <div style="margin-top:10px;">
+          <label for="sort_by" style="display:block;margin-bottom:6px;">Sort by</label>
+          <select id="sort_by" name="sort_by" style="max-width:20rem;padding:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:6px;">
+            <option value="discord_name" {% if sort_by != "open_checks" %}selected{% endif %}>Discord Name</option>
+            <option value="open_checks" {% if sort_by == "open_checks" %}selected{% endif %}>Open Checks</option>
+          </select>
+        </div>
+        <div style="margin-top:10px;">
           <label for="show_slot_check_counts" style="display:flex;align-items:center;gap:8px;">
             <input type="checkbox" id="show_slot_check_counts" name="show_slot_check_counts" value="1" {% if show_slot_check_counts %}checked{% endif %}>
-            Show amount of Checks in Slots
+            Show open check counts
           </label>
         </div>
         <div style="margin-top:20px;">
@@ -662,7 +703,9 @@
         const roundupForm = document.querySelector("form[action='{{ url_for('manage_room_roundup', room_seed=room.seed) }}']");
         const sphereMinSelect = document.getElementById("sphere_min");
         const sphereMaxSelect = document.getElementById("sphere_max");
+        const sphereLogicSelect = document.getElementById("sphere_logic");
         const pingFormatSelect = document.getElementById("ping_format");
+        const sortBySelect = document.getElementById("sort_by");
         const showSlotCheckCounts = document.getElementById("show_slot_check_counts");
         if (!copyButton || !outputField) {
           return;
@@ -684,7 +727,7 @@
           }
         });
 
-        const autoSubmitFields = [sphereMinSelect, sphereMaxSelect, pingFormatSelect, showSlotCheckCounts];
+        const autoSubmitFields = [sphereMinSelect, sphereMaxSelect, sphereLogicSelect, pingFormatSelect, sortBySelect, showSlotCheckCounts];
         autoSubmitFields.forEach(function (field) {
           if (!field || !roundupForm) {
             return;

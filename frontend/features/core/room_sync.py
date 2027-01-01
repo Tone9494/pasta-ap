@@ -22,11 +22,12 @@ def ensure_room_update_row(room_id: int, tracker_link: str) -> bool:
 
     query = text(
         """
-        INSERT INTO room_options (tracker_uid, room_id, request_update)
+        INSERT INTO room_options (tracker_uid, room_id, request_update, in_logic_visibility)
         VALUES (
             :tracker_uid,
             :room_id,
-            FALSE
+            FALSE,
+            'disabled'
         )
         ON CONFLICT (room_id) DO NOTHING
         """
@@ -64,11 +65,12 @@ def request_location_sync(room_id: int, tracker_link: str) -> bool:
 
     query = text(
         """
-        INSERT INTO room_options (tracker_uid, room_id, request_update)
+        INSERT INTO room_options (tracker_uid, room_id, request_update, in_logic_visibility)
         VALUES (
             :tracker_uid,
             :room_id,
-            TRUE
+            TRUE,
+            'disabled'
         )
         ON CONFLICT (room_id) DO UPDATE
             SET tracker_uid = EXCLUDED.tracker_uid,
@@ -112,8 +114,8 @@ def request_cheesy_claim_sync(room_id: int, tracker_link: str) -> bool:
 
     query = text(
         """
-        INSERT INTO room_options (tracker_uid, room_id, request_cheesy)
-        SELECT :tracker_uid, id, TRUE FROM tracked_rooms
+        INSERT INTO room_options (tracker_uid, room_id, request_cheesy, in_logic_visibility)
+        SELECT :tracker_uid, id, TRUE, 'disabled' FROM tracked_rooms
         WHERE id = :room_id AND room_status IN ('ready', 'stale')
         ON CONFLICT (room_id) DO UPDATE
             SET tracker_uid = EXCLUDED.tracker_uid, request_cheesy = TRUE

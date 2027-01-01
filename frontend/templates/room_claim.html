@@ -54,14 +54,8 @@
               <span style="font-size:0.9rem;color:#94a3b8;text-align:right;overflow-wrap:anywhere;">{{ slot.claim_username or slot.claimed_by_discord_id }}</span>
             </div>
           {% else %}
-            <form method="post" action="{{ url_for('room_claim', room_seed=room.seed) }}" style="margin:0;">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="hidden" name="slotname" value="{{ slot.slotname }}">
-              <button
-                type="submit"
-                style="width:100%;text-align:left;padding:8px 10px;border:1px solid #334155;border-radius:8px;background:#0f172a;color:#e2e8f0;cursor:pointer;font:inherit;"
-              >{{ slot.slotname }}</button>
-            </form>
+            <button type="button" class="claim-slot-button" value="{{ slot.slotname }}"
+                    aria-haspopup="dialog" aria-controls="claim-dialog">{{ slot.slotname }}</button>
           {% endif %}
         {% endfor %}
         {% if not other_slots %}
@@ -71,4 +65,44 @@
       </div>
     </div>
   </section>
+  <dialog id="claim-dialog" aria-labelledby="claim-title" aria-describedby="claim-prompt claim-name">
+    <form method="post" action="{{ url_for('room_claim', room_seed=room.seed) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="slotname">
+      <h3 id="claim-title">Claim Slot</h3>
+      <p id="claim-prompt">Are you sure you want to claim this slot?</p>
+      <strong id="claim-name"></strong>
+      <div class="claim-actions">
+        <button type="button" class="btn nav" id="claim-abort">Abort</button>
+        <button type="submit" class="btn" autofocus>Claim</button>
+      </div>
+    </form>
+  </dialog>
+  <script>
+    (function () {
+      const list = document.querySelector("[data-cheesy-results]");
+      const dialog = document.getElementById("claim-dialog");
+      const form = dialog.querySelector("form");
+      const name = document.getElementById("claim-name");
+
+      list.addEventListener("click", function (event) {
+        const slot = event.target.closest(".claim-slot-button");
+        if (!slot) return;
+        form.elements.slotname.value = slot.value;
+        name.textContent = slot.value;
+        dialog.showModal();
+      });
+      document.getElementById("claim-abort").addEventListener("click", () => dialog.close());
+      dialog.addEventListener("click", event => {
+        if (event.target === dialog) dialog.close();
+      });
+      dialog.addEventListener("keydown", event => {
+        if (event.key === "Enter" && event.repeat) event.preventDefault();
+      });
+      // Cheesy can replace the available slots while the dialog is open.
+      new MutationObserver(() => {
+        if (dialog.open) dialog.close();
+      }).observe(list, { childList: true });
+    })();
+  </script>
 {% endblock %}

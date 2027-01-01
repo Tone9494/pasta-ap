@@ -14,9 +14,7 @@ MAX_ARCHIPELAGO_UNPACKED_BYTES = 256 * 1024 * 1024
 
 
 class ByValue:
-    """
-    Mixin for enums to pickle value instead of name (restores pre-3.11 behavior).
-    """
+    """Pickle enum members by value."""
 
     def __reduce_ex__(self, _prot):
         return self.__class__, (getattr(self, "value"),)

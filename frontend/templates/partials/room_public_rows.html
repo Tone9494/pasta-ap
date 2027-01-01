@@ -9,9 +9,9 @@
             {% set row_group.prev_key = current_group_key %}
             {% set row_bg = '#0f172a' if row_group.stripe == 0 else '#132033' %}
             <tr data-row-id="{{ row.id }}" style="border-bottom:1px solid #1e293b;background:{{ row_bg }};">
-              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};">{{ row.sphere }}</td>
-              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};">{{ row.finder }}</td>
-              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};white-space:normal;overflow-wrap:anywhere;word-break:break-word;">
+              <td data-field="Sphere" style="padding:8px;color:{{ row_color }};background:{{ row_bg }};">{% if room_table.show_logic %}<span class="logic-dot"{% if row.in_logic %} role="img" aria-label="In Logic" title="In Logic"{% endif %}></span>{% endif %}{{ row.sphere }}</td>
+              <td data-field="Finder" style="padding:8px;color:{{ row_color }};background:{{ row_bg }};">{{ row.finder }}</td>
+              <td data-field="Location" style="padding:8px;color:{{ row_color }};background:{{ row_bg }};white-space:normal;overflow-wrap:anywhere;word-break:break-word;">
                 <div style="display:flex;align-items:flex-start;gap:8px;">
                 {% if row.finder in room_table.claimed_slots %}
                   <button
@@ -28,7 +28,7 @@
                   <span style="min-width:0;">{{ row.location }}</span>
                 </div>
               </td>
-              <td style="padding:8px;color:{{ row_color }};background:{{ row_bg }};white-space:normal;overflow-wrap:anywhere;word-break:break-word;">{{ row.game }}</td>
+              <td data-field="Game" style="padding:8px;color:{{ row_color }};background:{{ row_bg }};white-space:normal;overflow-wrap:anywhere;word-break:break-word;">{{ row.game }}</td>
             </tr>
           {% endfor %}
           {% if not room_table.rows %}

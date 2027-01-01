@@ -14,6 +14,8 @@ def require_shared_storage(execute) -> None:
     ready = execute("""
         SELECT to_regclass('room_items') IS NOT NULL
            AND to_regclass('room_items_view') IS NOT NULL
+           AND to_regprocedure('refresh_room_logic(integer,bigint[])') IS NOT NULL
+           AND to_regprocedure('refresh_room_logic(integer,bigint[],bigint[])') IS NOT NULL
            AND NOT EXISTS (
                SELECT 1 FROM pg_class
                WHERE relnamespace = (SELECT relnamespace FROM pg_class
@@ -22,4 +24,4 @@ def require_shared_storage(execute) -> None:
            )
     """).fetchone()[0]
     if not ready:
-        raise RuntimeError("Shared room storage is required. Complete database setup or the database 3.0 migration before starting PASTA.")
+        raise RuntimeError("Shared room storage with player sphere limits is required. Check the database setup before starting PASTA.")

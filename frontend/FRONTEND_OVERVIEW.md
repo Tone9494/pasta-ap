@@ -29,7 +29,7 @@ for setup, and the [project overview](../README.md) for component links.
 | Modules | Responsibility |
 | --- | --- |
 | `auth.py`, `pages.py`, `config.py` | Discord login, session/CSRF helpers, dashboards and frontend configuration. |
-| `request_hooks.py` | Ordered request-hook registration, maintenance redirects, smartphone restrictions and request measurement lifecycle. |
+| `request_hooks.py` | Ordered request-hook registration, maintenance redirects and request measurement lifecycle. |
 | `checks.py`, `rooms.py` | Tracker validation, room creation/lookup, failed-room retry and lifecycle requests. |
 | `room_uploads.py` | Bounded `.archipelago`/ZIP reading, atomic upload publication and shared validation messages. |
 | `room_filters.py` | Progression vocabulary, category aliases and explicit normalization policies. |
@@ -79,12 +79,20 @@ its own access rules.
 ## Room views and filters
 
 Rooms expose User Open, User Marked, User Collected, Admin Open, Admin Marked and
-Admin Collected views. Admin views require membership; smartphone room requests
-use the user presentation. Manage-room pages are unavailable on smartphones.
+Admin Collected views. Room admin membership grants access to Admin View and
+room management on all devices. On small screens, Menu opens site navigation
+and Filters opens the room controls. The room list uses cards when its columns
+would be too narrow to read comfortably.
 
 Open rows contain Open checks, Marked rows Filler/Bugged checks, and Collected
-rows Release/Checked checks. User Open/Marked detail is limited by the effective
-current sphere. Admin optional columns follow room settings; Admin Marked shows
+rows Release/Checked checks. Marked and Collected cover all spheres. User Open
+shows checks through the effective current sphere. Room admins can enable
+In Logic indicators and filtering within that range or also show later In Logic
+checks. Admin Open always offers logic indicators and both logic filters.
+Above the Open list, Open Checks Shown counts the displayed rows after filtering
+and the row limit. In Sphere Logic counts the displayed rows with a green ring
+when logic indicators are enabled.
+Admin optional columns follow room settings; Admin Marked shows
 all optional columns and prioritizes progression checks. Public Marked does not
 prioritize progression. Collected rows support Finder, Receiver or Both matching.
 
@@ -95,19 +103,26 @@ UI normalization ignores unknown categories; direct readers reject unsupported
 textual categories. Live JSON inputs have their own type and size validation.
 
 Applied Open/Collected filters share per-room session state across user/admin
-views. Finder selections use a bitset against the canonical slot order. Mine and
-All resolve to selected finder names. Marked selections apply to the current
-render and are not persisted; entry selects all slots. An explicit maximum sphere
-remains fixed, while an unset maximum grows with available spheres.
+views. The bitset uses a verified room-wide slot order. Each view lists
+the available names and keeps the applied selection even if none match.
+Marked selections apply to the current page only. Opening Marked selects
+all available slots. An explicit maximum sphere remains fixed, while an
+unset maximum grows with available spheres.
 
-The Slots popout includes a local search that shows slot names containing the
-typed text, ignoring case. Closing the popout clears the search. Searching keeps
-checkbox selections intact; selections take effect on Apply. All and Mine in
-the popout still control the full slot list, including hidden slots.
+The Slots popout lets signed-in users switch between individual slots and
+groups of slots claimed by each user. Unclaimed groups the available claimable
+slots without an owner. Both tabs share a selection. Local search matches part
+of a slot or user name regardless of case. Switching tabs or closing the popout
+clears the search. All and Mine include slots hidden by the search. Apply saves
+the selected slot names for Open and Collected, so a change in ownership alone
+does not change the selection.
 
 Collected views share data preparation and retain distinct admin/public summary
 and navigation policy. Summaries reuse loaded sphere metadata. User summary mode
-is Standard, Group Spheres or Hidden; admin summaries retain their full view.
+is Standard, Group Spheres or Hidden. Admin summaries use the standard layout.
+In Admin Open and Marked, Progression restricts all summary counts to progression
+items. In Logic restricts only Unfound to open In Logic locations. Total equals
+Found plus Unfound. The two options work independently of the list filters.
 
 ## Claims, administration and releases
 
@@ -121,11 +136,23 @@ Manage Room provides settings, admins, claims, roundup and release pages. Genera
 settings include the name, sphere minimum, user summary policy, visibility and
 optional admin columns. Unsaved settings trigger navigation warnings. The room
 creator can request deletion through the backend lifecycle.
+Manage Admins lists the creator, other admins and remaining followers in
+that order, sorting each group by display name. Claim Slots asks for
+confirmation before submitting a manual claim.
 
-Roundup uses an inclusive sphere range and provides No Pings, Group Pings,
-per-slot and grouped-per-user text. Grouped-per-user is the default. Optional
-slot counts are calculated before claim grouping; unclaimed slots remain
-separate. Percentages are truncated to two decimals. Pure helpers calculate
+Roundup defaults to Disabled for Sphere Logic and includes every check in the
+selected range. The two In Sphere Logic modes filter open checks in the selected
+range or across all spheres. Found checks in scope count in both modes. The
+filtered open checks determine the slot list, slot counts and ping recipients.
+Roundup provides No Pings, Group Pings,
+per-slot and grouped-per-user text. Grouped-per-user is the default. Sort by
+offers Discord Name (default) and Open Checks (highest first). Both grouped
+formats sort players by their total across slots when Open Checks is selected.
+In both per-slot formats, Open Checks ranks unclaimed slots alongside claimed
+entries. Discord Name lists unclaimed slots last.
+All formats can show counts after slot names. Grouped slot lines show one
+total after the last slot name and before the mention. Unclaimed slots show
+individual counts. Percentages are truncated to two decimals. Pure helpers calculate
 selection bounds and format text; the route owns authorization and loading.
 
 Release settings contain the room port/password and creator-only policy. The
@@ -150,10 +177,13 @@ fragments for the active view. Updates preserve unsaved controls, dialogs and
 scroll anchoring. Tab-local applied filters travel with snapshot requests;
 snapshots do not persist filters or request tracker work.
 
-Shared static initializers own focused controls: `room_filter_controls.js`
-manages finder selection, local slot search, quick apply and dirty-state feedback;
-`room_summary_warning.js` manages narrow-screen warning dismissal with the
-`pasta.summaryWarningDismissedUntil` local-storage deadline; and
+`layout.css` styles navigation and administration across screen sizes.
+`room.css` and `room_layout.js` keep the filters visible and place the available
+summary beside the list when the room and table widths allow it. Narrower
+views start with both panels closed. The Filters and Summary buttons open
+one panel at a time and preserve pending filter changes.
+`room_filter_controls.js` manages finder selection, local slot search, quick
+apply and dirty-state feedback.
 `cheesy_claim_sync.js` manages the shared sync button and last-success display
 on Claim Slots, Manage Admins, Manage Claims and Roundup. Opening an admin
 section can request a background sync for a linked room. The control refreshes
@@ -161,7 +191,8 @@ only the affected list or roundup output. Each
 initializer binds its rendered component once. Templates retain their specific
 markup and dialogs, and the live controller owns fragment/request handling.
 
-Refresh and Cheesy actions use POST requests with CSRF protection. Pending states
+The refresh and Cheesy controls use POST requests with CSRF protection.
+A room GET with `?refresh=1` can also queue a manual tracker refresh. Pending states
 are polled while work is pending, with a two-minute limit for Cheesy. Claim-page and manage-page Cheesy routes keep their
 own access rules. Shared browser time/refresh initialization runs from the base
 template. The core reference defines endpoint-specific permissions.

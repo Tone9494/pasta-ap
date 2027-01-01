@@ -126,20 +126,8 @@
       border-radius: 6px;
       color: #cbd5e1;
     }
-    @media (max-width: 760px) {
-      .topbar-inner {
-        grid-template-columns: 1fr;
-        justify-items: center;
-      }
-      .topbar-left, .topbar-right {
-        justify-self: center;
-        justify-content: center;
-      }
-      .topbar-title {
-        order: -1;
-      }
-    }
   </style>
+  <link rel="stylesheet" href="{{ url_for('static', filename='layout.css') }}">
   {% block styles %}{% endblock %}
   {% if room_live_config is defined %}
   <script src="{{ url_for('static', filename='room_live_updates.js') }}"></script>
@@ -148,13 +136,14 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <nav class="topbar-left">
+      <button type="button" id="menu-toggle" class="btn nav" aria-expanded="false" aria-controls="site-links site-account">Menu &nbsp; &#9776;</button>
+      <nav id="site-links" class="topbar-left">
         <a class="btn nav" href="/dashboard">Dashboard</a>
         <a class="btn nav" href="/settings">Settings</a>
         <a class="btn nav" href="/help">Help</a>
       </nav>
       <h1 class="topbar-title">PASTA</h1>
-      <div class="topbar-right">
+      <div id="site-account" class="topbar-right">
         {% if current_user %}
           <span class="welcome">Welcome {{ current_user.global_name or current_user.username }}</span>
           <form method="post" action="/auth/logout" style="margin:0;">
@@ -168,11 +157,28 @@
     </div>
   </header>
 
-  <main class="content-wrap">
+  <main class="content-wrap{% if room_live_config is defined %} room-shell{% endif %}">
     {% block content %}{% endblock %}
   </main>
   <script>
     (function () {
+      const menu = document.getElementById("menu-toggle");
+      const bar = menu.closest(".topbar");
+      function toggleMenu(open) {
+        menu.setAttribute("aria-expanded", String(open));
+        bar.classList.toggle("menu-open", open);
+      }
+      menu.addEventListener("click", () => toggleMenu(menu.getAttribute("aria-expanded") !== "true"));
+      document.addEventListener("click", event => {
+        if (!bar.contains(event.target)) toggleMenu(false);
+      });
+      document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+          toggleMenu(false);
+          menu.focus();
+        }
+      });
+
       function formatLocalDateTime(rawUtcValue) {
         const cleanValue = String(rawUtcValue || "").trim();
         if (!cleanValue) return "Never";

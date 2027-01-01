@@ -613,10 +613,7 @@ def room_details(room_seed: str):
         return room_views.redirect_missing_room_to_dashboard(room_seed)
     if room_views.is_private_room_blocked(room):
         return room_views.redirect_private_room_to_dashboard()
-    target_endpoint = room_views.resolve_default_room_endpoint(
-        room,
-        request_hooks.is_smartphone_user_agent(request.headers.get("User-Agent", "")),
-    )
+    target_endpoint = room_views.resolve_default_room_endpoint(room)
     return room_views.redirect_with_query_params(target_endpoint, room_seed)
 
 
@@ -663,10 +660,10 @@ def room_sphere_slot_counts(room_seed: str, sphere: int):
     if sphere < 1:
         return jsonify({"ok": False, "message": "Invalid sphere."}), 400
 
-    is_mobile_room_view = request_hooks.is_smartphone_user_agent(request.headers.get("User-Agent", ""))
     admin_requested = config.to_bool(request.args.get("admin", "false"))
-    is_admin_context = bool(admin_requested and room.get("is_admin") and not is_mobile_room_view)
+    is_admin_context = bool(admin_requested and room.get("is_admin"))
     progression_only = bool(is_admin_context and config.to_bool(request.args.get("progression", "false")))
+    in_logic_only = bool(is_admin_context and config.to_bool(request.args.get("in_logic", "false")))
 
     if not is_admin_context:
         if room.get("user_summary_mode", "standard") in {"group_spheres", "hidden"}:
@@ -692,6 +689,7 @@ def room_sphere_slot_counts(room_seed: str, sphere: int):
             int(room["id"]),
             int(sphere),
             progression_only=progression_only,
+            in_logic_only=in_logic_only,
         )
     performance.set_request_workload_metric("result_row_count", len(rows))
     total_open = 0
@@ -719,10 +717,7 @@ def room_unknown_path(room_seed: str, unknown_path: str):
         return room_views.redirect_missing_room_to_dashboard(room_seed)
     if room_views.is_private_room_blocked(room):
         return room_views.redirect_private_room_to_dashboard()
-    target_endpoint = room_views.resolve_default_room_endpoint(
-        room,
-        request_hooks.is_smartphone_user_agent(request.headers.get("User-Agent", "")),
-    )
+    target_endpoint = room_views.resolve_default_room_endpoint(room)
     return room_views.redirect_with_query_params(target_endpoint, room_seed)
 
 
@@ -749,7 +744,7 @@ def room_refresh_status(room_seed: str):
     view = request.args.get("view", "")
     if view and view not in room_live_updates.VIEW_KINDS:
         return jsonify({"ok": False}), 400
-    if view.startswith("admin_") and (not room.get("is_admin") or request_hooks.is_smartphone_user_agent(request.headers.get("User-Agent", ""))):
+    if view.startswith("admin_") and not room.get("is_admin"):
         return jsonify({"ok": False}), 403
 
     with performance.request_phase("load_room_metadata"):
@@ -965,19 +960,29 @@ def manage_room_roundup(room_seed: str):
     selected_room_name = str(room.get("room_name_display") or "").strip()
     sphere_min_raw = ""
     sphere_max_raw = ""
+    sphere_logic = "disabled"
     ping_format_raw = ""
+    sort_by = "discord_name"
     show_slot_check_counts = False
     if request.method == "POST":
         if not pages.validate_csrf_token(request.form.get("csrf_token", "")):
             return "Invalid CSRF token.", 400
-        sphere_min_raw = (request.form.get("sphere_min") or "").strip()
-        sphere_max_raw = (request.form.get("sphere_max") or "").strip()
+        sphere_min_raw = request.form.get("sphere_min", "")
+        sphere_max_raw = request.form.get("sphere_max", "")
+        logic_mode = (request.form.get("sphere_logic") or "").strip().lower()
+        if logic_mode in {"selected_range", "all_spheres"}:
+            sphere_logic = logic_mode
         ping_format_raw = (request.form.get("ping_format") or "").strip().lower()
+        if request.form.get("sort_by") == "open_checks":
+            sort_by = "open_checks"
         show_slot_check_counts = request.form.get("show_slot_check_counts") == "1"
 
     with performance.request_phase("load_room_metadata"):
         sphere_state = room_spheres.get_room_sphere_state(selected_room_id)
-    sphere_range = room_roundup.resolve_roundup_sphere_range(sphere_state, sphere_min_raw, sphere_max_raw)
+    try:
+        sphere_range = room_roundup.resolve_roundup_sphere_range(sphere_state, sphere_min_raw, sphere_max_raw)
+    except ValueError:
+        return "Invalid sphere filter.", 400
     sphere_min_value = sphere_range["sphere_min_value"]
     sphere_max_value = sphere_range["sphere_max_value"]
 
@@ -991,10 +996,12 @@ def manage_room_roundup(room_seed: str):
             selected_room_id,
             sphere_min_value,
             sphere_max_value,
+            sphere_logic=sphere_logic,
         )
     roundup_output_text = room_roundup.format_roundup_text(
         roundup_data, sphere_min_value, sphere_max_value,
         ping_format=ping_format, show_slot_check_counts=show_slot_check_counts,
+        sphere_logic=sphere_logic, sort_by=sort_by,
     )
 
     return render_template(
@@ -1004,7 +1011,9 @@ def manage_room_roundup(room_seed: str):
         room_admin_followers=[],
         selected_room_name=selected_room_name,
         **sphere_range,
+        sphere_logic=sphere_logic,
         ping_format=ping_format,
+        sort_by=sort_by,
         show_slot_check_counts=show_slot_check_counts,
         roundup_output_text=roundup_output_text,
     )
@@ -1273,6 +1282,9 @@ def manage_room_rename(room_seed: str):
         user_summary_mode = user_summary_mode.strip().lower()
         if user_summary_mode not in room_spheres.USER_SUMMARY_MODES:
             return "Invalid user summary mode.", 400
+    in_logic_visibility = request.form.get("in_logic_visibility")
+    if in_logic_visibility is not None and in_logic_visibility not in room_settings.IN_LOGIC_VISIBILITY_MODES:
+        return "Invalid In Logic visibility.", 400
     room_visibility = request.form.get("room_visibility")
     is_link_only: bool | None = None
     if room_visibility is not None:
@@ -1307,6 +1319,7 @@ def manage_room_rename(room_seed: str):
         is_private=is_private,
         is_link_only=is_link_only,
         user_summary_mode=user_summary_mode,
+        in_logic_visibility=in_logic_visibility,
     ):
         return "Room not found.", 404
 
@@ -1550,10 +1563,6 @@ def room_claim(room_seed: str):
         slotname = (request.form.get("slotname") or "").strip()
         ok, claim_message = room_claims.claim_slot_for_user(user_id, room_id, slotname)
         if ok:
-            session["room_claim_prefill"] = {
-                "room_id": room_id,
-                "claimed_slotname": slotname,
-            }
             return redirect(url_for("room_claim", room_seed=room_seed))
 
     slot_entries = room_claims.get_room_claim_slot_entries(room_id)
@@ -1695,12 +1704,6 @@ def settings_delete_room_slot_claims():
 @app.route("/help")
 def help_page():
     return render_template("help.html")
-
-
-@app.route("/mobile-not-supported")
-def mobile_not_supported():
-    blocked_path = (request.args.get("blocked_path") or "").strip()
-    return render_template("mobile_not_supported.html", blocked_path=blocked_path)
 
 
 @app.route("/maintenance")

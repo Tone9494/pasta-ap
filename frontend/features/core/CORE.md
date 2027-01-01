@@ -37,7 +37,7 @@ database.
 | [`config.py`](config.py) | Frontend configuration, Discord endpoints and tracker host allowlist. |
 | [`checks.py`](checks.py) | Tracker URL normalization, validation, external room verification and UID extraction. |
 | [`pages.py`](pages.py) | Session user, CSRF tokens, safe redirects, dashboard rendering and maintenance options. |
-| [`request_hooks.py`](request_hooks.py) | Hook registration, device detection, maintenance redirects, smartphone restrictions and request measurement lifecycle. |
+| [`request_hooks.py`](request_hooks.py) | Hook registration, maintenance redirects and request measurement lifecycle. |
 | [`rooms.py`](rooms.py) | User persistence, room creation, lookup, context, failed-room retries and deletion requests. |
 | [`room_settings.py`](room_settings.py) | Shared room options and atomic room-name/option saves. |
 | [`room_followers.py`](room_followers.py) | Dashboard memberships, follow toggles, follower lists and admin roles. |
@@ -59,9 +59,9 @@ database.
 
 Core modules use [`session_scope()`](../../../database/db.py) for database work.
 Shared object names come from [`room_tables.py`](../../../database/room_tables.py).
-The read modules use the base table `room_items` for aggregates and detail
-selection, resolving player and datapackage fields through joins. Every read
-and write binds `room_id`; check IDs alone do not identify a row across rooms.
+The read modules query `room_items` for ordinary aggregates and detail rows.
+Queries that filter checks by logic use `room_items_logic`. Each query scopes
+checks by `room_id` because check IDs are unique only within a room.
 Failed-room cleanup deletes its check rows without dropping shared storage.
 
 ## Configuration
@@ -72,8 +72,10 @@ environment variables override file values. Available keys are illustrated in
 [`env.example.txt`](../../../env.example.txt).
 
 `config.py` exposes Discord OAuth endpoints, client credentials, redirect URI,
-`FLASK_SECRET_KEY`, `FLASK_DEBUG`, `DEV` and performance settings. An empty Flask
-secret key prevents startup. The database layer obtains `DATABASE_URL` from the
+`FLASK_SECRET_KEY` and `FLASK_DEBUG`. An empty Flask secret key prevents startup.
+The backend uses `DEV` for scheduling. The shared
+[metrics module](../../../shared/performance_metrics.py) reads performance
+settings. The database layer obtains `DATABASE_URL` from the
 same shared loader and requires a PostgreSQL URL.
 
 ## Authentication and request context
@@ -97,8 +99,8 @@ Form actions submit the token in their form data; live-update POSTs use
 is enabled, the request hook in `request_hooks.py` redirects normal pages to
 `/maintenance`, where the finish time and reason are displayed.
 
-`request_hooks.register(app)` installs the performance start hook, maintenance
-redirect and smartphone restriction in that order, followed by response and
+`request_hooks.register(app)` installs the performance start hook and the
+maintenance redirect in that order, followed by response and
 teardown measurement hooks. `app.py` registers the template context processor
 and upload-size error handler directly.
 
@@ -153,8 +155,10 @@ generates the room's data and manages its lifecycle.
 | `delete` | Queued for backend cleanup and archival. |
 | `done` | Completed; the backend archives it and removes active room data. |
 
-Ready and stale rooms offer the same claims, refresh and release actions. Page
-views do not request a tracker refresh or reactivate stale rooms.
+Ready and stale rooms offer the same claims, refresh and release actions.
+Ordinary page views leave the refresh queue and stale status unchanged.
+Opening a room with `?refresh=1` requests a manual refresh when the room has
+a tracker link.
 
 `rooms.get_room_view_context` loads metadata, options, creator display name and
 the viewer's follower/admin membership. A blank name is displayed as `Temp Room`.
@@ -177,10 +181,10 @@ Failed-room retries either retain the tracker link or replace it after
 validation; both require the actor's existing admin membership for the failed
 room before reading uploads or changing files/status. Both lock the tracked-room
 row, recheck its failed state and invoke the upload callback before resetting
-generation errors and queuing generation in that transaction. Failed-room
-deletion removes its generated table/view and tracked record. A creator's delete
-action on a managed room sets
-`delete`; the backend archives and cleans up the room transactionally.
+generation errors and queuing generation in that transaction. Deleting a failed
+room removes its checks from `room_items` by `room_id` and deletes the room
+record. A creator's delete action on a managed room sets `delete`.
+The backend archives and cleans up the room transactionally.
 
 ### Room uploads
 
@@ -219,7 +223,8 @@ dashboard state.
 
 `room_settings.get_room_options_for_room_id` uses the caller's session and only
 reads. Missing options default to sphere 1, public visibility, hidden optional
-admin columns and summary mode `standard`. A stored null minimum sphere remains
+admin columns, disabled logic visibility and summary mode `standard`. When a
+missing options row is repaired, logic visibility stays disabled. A stored null minimum sphere remains
 `None`. Failed option queries raise `RoomOptionsReadError` in all read modes;
 the caller's transaction rolls back. The frontend returns HTTP 503 without room
 data or database error details, and performs no following or marking action.
@@ -243,12 +248,19 @@ receive a Manage link. Link-only follows retain their direct links.
 Follow toggles add or delete the target membership. Private rooms reject
 non-admin follow and user marking requests with HTTP 404, including users with
 existing slot claims. The route prevents room admins from toggling their
-membership away. Admin management lists the creator first, then followers by
-display name and Discord ID. Role changes require an admin actor and an existing
+membership away. Admin management lists the creator first, then other admins,
+then remaining followers. Within each group the display name is sorted without
+regard to case, with Discord ID as the tie-breaker.
+Role changes require an admin actor and an existing
 target follower. The creator cannot be demoted.
 Actual role changes publish a revision atomically.
 
 ## Slot claims
+
+Selecting a free slot opens a confirmation dialog with focus on Claim.
+Only confirmation submits the slot name and CSRF token. Abort, Escape and
+backdrop clicks cancel the selection. A Cheesy list refresh closes any
+pending confirmation so the user can choose from the updated slots.
 
 `room_claims` stores ownership in `room_players.claimed_by_discord_id`.
 `room_has_name(db_session, room_id)` checks that the room exists and has a
@@ -305,16 +317,39 @@ In the admin view this color takes precedence over progression highlighting.
 The six routes are `/room/<seed>/all`, `/marked`, `/collected`, `/admin/all`,
 `/admin/marked` and `/admin/collected`, with the latter suffixes relative to the
 same room. The default room route and unknown GET subpaths redirect to the
-appropriate view. Admin routes require admin membership; smartphone room
-requests use the user context. Manage pages are unavailable on smartphones.
+appropriate view. Admin routes require room admin membership on every device.
+The same room visibility and action permissions apply to all screen sizes.
 
 | View | Sphere range | Columns and selection |
 | --- | --- | --- |
-| User Open | Through the effective current sphere. | Sphere, finder, location and finder game; slots match the finder. |
-| User Marked | Through the effective current sphere. | The same four columns, with no progression priority. All slots are selected on entry. |
+| User Open | Through the effective current sphere plus any later checks allowed by In Sphere Logic Visibility. | Sphere, finder, location and finder game; slots match the finder. |
+| User Marked | All available spheres. | The same four columns, with no progression priority. All slots are selected on entry. |
 | Admin Open | All available spheres. | Optional progression, receiver and item columns follow room settings. Slot matching includes the receiver when visible. |
 | Admin Marked | All available spheres. | All optional admin columns are shown; progression checks take priority. All slots are selected on entry. |
 | User/Admin Collected | All available spheres. | Separate collected template; slot matching can be Finder, Receiver or Both. |
+
+Only Open displays a green ring next to the sphere number of each In Logic check. Admin Open always
+offers All, In Logic Only and Out of Logic Only. In User Open, the room's
+`in_logic_visibility` controls the ring and In Logic Only toggle for everyone,
+including admins using the user route.
+
+| Mode | User Open behavior |
+| --- | --- |
+| `disabled` | Hide indicators and ignore logic filters. |
+| `highlight_only` | Enable indicators and filtering within the effective current sphere limit. |
+| `show_all_in_logic` | Also include later In Logic checks for all slots. Default for new rooms. |
+
+User Open and Admin Open display Open Checks Shown above the list. It counts
+the rows returned after filtering and the 5,000-row limit. When logic indicators
+are enabled, In Sphere Logic counts the subset with a green ring. Both counts
+follow the rendered rows during live updates and local marking actions,
+independently of summary filters.
+
+The extended slider reaches the highest visible open sphere and marks the
+effective current sphere when the range extends beyond it. An explicit range
+and slot filters still apply. The user route ignores admin-only filter values.
+Marked and Collected ignore logic filters. Live updates recheck room settings,
+refresh the controls and apply the same row visibility rules as page loads.
 
 `get_unchecked_masterdata_rows` requires the keyword-only `view_mode`:
 `open` selects Open checks and `marked` selects Filler/Bugged checks. Unsupported
@@ -322,8 +357,12 @@ modes raise `ValueError` before a database query. Selected slots match the finde
 and, where enabled, the receiver. Collected rows use `get_checked_masterdata_rows`.
 
 `room_queries` applies filters and ordering in SQL before the 5,000-row detail
-limit. One statement materializes the selected rows, then resolves remaining
-display fields and restores the requested ordering. Player-name filters resolve
+limit. When Open only displays the logic indicator, the query compares the
+check's sphere with the joined finder's inclusive `in_logic_sphere` limit.
+A null limit includes every sphere. In Logic Only, Out of Logic Only and the
+extended sphere range use `room_items_logic.in_logic` for filtering and display.
+All reads materialize the selected rows, then resolve remaining
+display fields and restore the requested ordering. Player-name filters resolve
 matching IDs within the room before selecting checks. Fields required by sorting
 are resolved before the limit. Correlated primary-key lookups
 resolve location and item entries. Text ordering for finder, receiver, item,
@@ -352,8 +391,8 @@ ASCII digits, allow surrounding whitespace and must fit the range 0 through
 2,147,483,647; each input is at most 32 characters. Invalid submitted form or
 live values return HTTP 400. Query readers return no detail rows for invalid
 or reversed bounds without executing SQL. Reading saved filters discards invalid
-sphere values while preserving the remaining selections. Public room views
-continue to apply their automatic sphere cap.
+sphere values while preserving the remaining selections. User Open enforces
+the room's visibility rule independently of the submitted range.
 
 
 Filters use Min/Max sphere inputs, a dual slider and multiple slot selection.
@@ -362,18 +401,29 @@ The slider is displayed only when the highest available sphere is greater than
 out-of-range values while typing. The Mine and All quick buttons apply their
 slot selection immediately.
 
-The Slots popout has a search field above its options. Typing shows only slot
-names containing the search text, ignoring case, without changing checkbox
-selections or applying filters. The search text is not submitted or persisted;
-closing the popout clears it and restores all options. All and Mine in the
-popout operate on the full list. Newly added live options follow the current
-search, and Enter in the search field does not submit the filter form.
+The shared Slots popout offers Slots and Users for signed-in viewers. Anonymous
+viewers receive only slot options. The room claim query supplies Mine and the
+groups for available claimable slots in one read. The server groups by Discord
+ID and sends display names and slot names to the browser. Unclaimed appears
+first when applicable, followed by the viewer and other users alphabetically.
+Matching display names include a slot name to distinguish the users.
+
+Each user checkbox adds or removes its slots from the shared selection. A dash
+indicates a partial selection. Live snapshots refresh group membership and
+counts while preserving pending choices. Local search matches part of the
+active tab's slot or user name regardless of case. All and Mine operate on
+the full list. Switching tabs or closing the popout clears the search.
+Enter in the search field does not submit the form. Applying the selection
+resolves it to individual slots, independent of subsequent claim transfers.
 
 `room_filter_state.py` handles filter forms, slot-bitset encoding, selection
 resolution and persistence. Applied filters share a per-room Flask-session state
-across Open/Collected and user/admin views. Slot selections use a hexadecimal
-bitset against the sorted
-finder list. Marked views do not persist their filter selection. Live updates
+across Open/Collected and user/admin views. The slot bitset uses the room's
+sorted, distinct slot names, including receivers and ItemLink groups. A
+fingerprint identifies that order. If it does not match, the view defaults
+to the viewer's available claims and keeps the other filters. Selected slots
+remain part of the query even when they have no checks in the current view.
+Marked filters apply only to the current page. Live updates
 carry the tab's resolved applied filters separately and preserve unsaved form
 inputs. An unset maximum grows with available spheres; an explicit maximum
 continues to constrain the result.
@@ -392,12 +442,17 @@ check status and progression membership, then sums these groups into per-sphere
 total, collected, found, open and marked counts and their progression variants.
 Separate aggregates collect distinct matching finder/receiver IDs when filter
 options are requested; receiver IDs are collected only when needed. Counts and
-ID arrays share the statement's snapshot. These stages can scan the base table
-more than once.
+ID arrays share the statement's snapshot. With Show All In Logic, the finder
+aggregate also records which spheres contain open In Logic checks for the
+slider limit. When the admin summary's In Logic option is selected, the count
+aggregate reads `room_items_logic` and groups by the logic flag as well. This
+provides open In Logic counts for all checks and for progression checks without
+changing the filter options. These stages can scan the base table more than once.
 
-The helper resolves only those matching IDs to names in a separate session.
-The resulting `sphere_rows` are reused by summary and auto-limit calculation
-within the request.
+A single player query in a separate session reads the room's named slots and
+flags names matching the requested finder or receiver IDs. Only matching names
+appear in the slot list. The summary and automatic sphere limit reuse
+`sphere_rows`. A Marked POST also reuses the metadata loaded for its form.
 
 Collected counts include `Release` and `Checked`; found counts additionally
 include `Filler` and `Bugged`. Open counts and roundup pings include only `Open`.
@@ -407,8 +462,9 @@ These decisions use status values.
 in one aggregate. The current display sphere is the first sphere containing
 `Open`, or the final sphere if no open checks remain. The effective user limit
 raises this value to at least `minimal_sphere_shown` and caps it at the last
-sphere. No metadata yields no user-detail range. User Open/Marked filters and
-user sphere-detail access obey this same limit.
+sphere. Missing metadata gives User Open an empty range. Later In Logic rows
+extend only the Open list. User summary slot counts remain restricted to the
+effective current sphere and earlier spheres.
 
 `get_release_sphere_for_room` uses the first sphere containing `Open`, `Filler`
 or `Bugged`, returning `None` when no releasable checks remain. This boundary
@@ -423,17 +479,39 @@ Summaries use the shared sphere metadata independently of table filters:
 | `hidden` | No summary rows or reserved summary space; aggregate totals remain available internally. |
 
 Admin views use the standard summary. Admins viewing a user route follow its
-user summary setting. Smartphones hide the right-hand summary. User detail
-requests are denied for grouped/hidden summaries even if the client supplies
-an admin flag. Eligible incomplete individual spheres in Open summaries show
-open checks per finder slot; admin counts can be restricted to progression.
+user summary setting. Grouped and hidden summaries do not allow user detail
+requests. The admin detail flag requires verified room admin membership.
+
+Admin Open and Marked summaries offer two independent checkboxes. Progression
+restricts all counts to progression items. In Logic counts only open checks with
+`in_logic = true` as Unfound and preserves every Found check regardless of its
+logic flag. Total is the sum of Found and Unfound for each sphere and the room.
+Live updates retain both options. Eligible incomplete individual spheres in
+Open summaries show open checks per finder slot. Admin slot counts inherit
+both options and allow toggling Progression within the popup.
 
 ## Roundup
 
-`room_roundup.get_roundup_data` aggregates a selected inclusive sphere range and
-returns totals, found/open counts, open slot names, per-slot check counts,
-claimed slot/user pairs, ping recipients and unclaimed slots. An inverted range
-is normalized by swapping its boundaries.
+`room_roundup.get_roundup_data` returns totals, found/open counts, open slot
+names, per-slot check counts, claimed slot/user pairs, ping recipients and
+unclaimed slots. The admin form submits `sphere_logic` with the ping settings.
+Missing and invalid modes default to `disabled`. Blank sphere bounds use the
+default range. The form accepts nonnegative decimal integers within the database
+integer range and clamps them to the available choices. Invalid bounds return
+HTTP 400.
+
+| Sphere Logic mode | Scope and selection |
+| --- | --- |
+| `disabled` | All checks in the inclusive range, read from `room_items`. |
+| `selected_range` | Found checks and open In Logic checks in the inclusive range. |
+| `all_spheres` | Found checks and open In Logic checks across the entire room. |
+
+The range controls preserve their selection while disabled in All Spheres mode.
+The reader swaps inverted range boundaries. Both logic modes use
+`room_items_logic.in_logic` only for open checks. Total equals found plus
+matching open checks. The same selection determines completion percentage,
+slot counts and ping recipients. The copyable text identifies the scope and
+indicates when Sphere Logic applies.
 
 Open checks are counted per finder before joining claim owners. When several
 players share a slot name, each finder contributes once, avoiding inflated
@@ -442,23 +520,34 @@ then username, then Discord ID. Lists use deterministic name ordering.
 
 `room_roundup.format_roundup_text` formats No Pings, Group Pings, per-slot and
 grouped-per-user output without database or Flask access.
-The default is grouped slot output. In per-slot and grouped slot lines, commas
-separate slot names only. The optional Show amount of Checks in Slots
-setting adds per-slot counts, or their sum for a grouped user line. Unclaimed
-slots remain separate lines.
+The default is grouped slot output. The form submits `sort_by` with either
+`discord_name` (default) or `open_checks`. Discord Name orders players by
+display name and standalone slot lists by slot name. Open Checks sorts each
+list from highest to lowest, preserving alphabetical order for ties.
+Open Checks sorts players in both grouped formats by the sum across their
+slots and orders slots within each grouped line by individual count.
+In both per-slot formats, Open Checks sorts unclaimed slots alongside
+claimed entries. Equal counts use the Discord display name for claimed
+entries and the slot name for unclaimed entries. Discord Name keeps
+unclaimed slots in alphabetical order after all claimed entries.
+Show open check counts works independently of sorting in all four formats.
+No Pings, Group Pings and individual slot lines show counts after each slot
+name. Grouped slot lines show one total after the last slot name, before
+the Discord mention. Unclaimed slots always use individual counts.
 
 `resolve_roundup_sphere_range` derives the selection and input bounds from the
 loaded sphere state. The route owns room/admin access, CSRF handling, data loading
 and rendering. Percentages are truncated to two decimals, with zero for empty
-totals. Formatting preserves the order supplied by the roundup data reader.
+totals.
 
 ## Refresh and Cheesy synchronization
 
 `room_sync.request_location_sync` sets `room_options.request_update` and
 `request_cheesy_claim_sync` sets `request_cheesy`. Each updates the tracker UID
 and its own request flag, preserving the other flag, options, update time and
-scheduling fields. Missing options are inserted with defaults. The backend
-processes both requests; the frontend only requests work and reads its status.
+scheduling fields. Missing options are inserted with logic visibility set to
+`disabled`. The backend processes both requests. The frontend requests work
+and reads its status.
 
 `get_room_update_state` distinguishes read failure, a missing options row and
 an existing row using `read_ok` and `has_row`, and supplies `request_pending`,
@@ -575,7 +664,7 @@ uses the same table builders to render fragments through Flask's `current_app`.
 The HTTP routes and strict-read error handling remain in `app.py`.
 
 View identifiers are `user_all`, `user_marked`, `user_collected`, `admin_all`,
-`admin_marked` and `admin_collected`. Rights, smartphone rules, user sphere
+`admin_marked` and `admin_collected`. Rights, user sphere
 limits and summary restrictions are validated server-side. Filter payloads are
 limited to 1 MiB. String values, list lengths, sphere ranges and Boolean toggles
 are checked before building the view. Revisions travel as strings to preserve
@@ -604,18 +693,25 @@ DOM update. Access loss, missing rooms, maintenance and expired sessions use
 normal navigation with `refresh` removed from the URL.
 
 `room_filter_controls.js` initializes each Open/Marked or Collected filter form
-once. It owns finder popout dismissal, local slot search, Mine/All selection,
+once. It owns finder popout dismissal, local search, slot and user selection,
 quick apply and dirty styling. On `room-live-updated`, it refreshes finder
 membership and updates its applied-state baseline only when the event permits
 replacing inputs. The live controller retains snapshot, mutation, cancellation
 and scroll ownership.
 
-`room_summary_warning.js` initializes the warning present in a view once. It
-uses the 1600 px breakpoint and the shared local-storage dismissal deadline for
-seven days under `pasta.summaryWarningDismissedUntil`. A wide-to-narrow
-transition resets dismissal. Storage failures are
-handled locally, and both media-query listener APIs are supported. Templates own
-warning markup, styling and whether the current summary mode renders it.
+`room_layout.js` controls the shared room header, filters and summary layout.
+The room width, the view's table width budget and the space for the sidebar
+determine whether the summary fits next to the table. The summary region stays
+hidden until the layout places it. Wide views show the filters and any available
+summary without panel buttons. Compact views start with both panels closed.
+Opening Filters or Summary closes the other panel and preserves unsaved input.
+Selecting the open panel again closes it. Hidden summaries have no visible control.
+
+The live controller replaces the heading and summary fragments without
+replacing the refresh button or the filter form. The layout updates after
+each snapshot and on window resize. On small screens, CSS formats the
+existing table rows as cards using their field labels. User, admin and
+collected views keep their own column and action permissions.
 
 ## Transactions and errors
 

@@ -133,6 +133,8 @@ def _build_detail_row_query(
     sort_dir: str,
     *,
     prioritize_progression: bool = False,
+    show_logic: bool = False,
+    logic_clause: str = "",
 ) -> str:
     sort_key = (sort_by or "").strip().lower()
     order_clause = _build_row_order_clause(
@@ -150,6 +152,27 @@ def _build_detail_row_query(
         _entry_lookup_join("location_entry", "m.location_entry_id"),
     ]
     display_columns = ["selected.id", "selected.sphere", "selected.progression", "selected.finder"]
+    source_table = f'"{room_tables.master_table_name(room_id)}"'
+    if show_logic:
+        if logic_clause:
+            source_table = "room_items_logic"
+            filter_clause += logic_clause
+            selection_columns.append("m.in_logic")
+        else:
+            # Display-only logic can reuse the finder already joined for the slot name.
+            selection_columns.append(
+                "(finder.in_logic_sphere IS NULL OR m.sphere <= finder.in_logic_sphere) AS in_logic"
+            )
+        if sort_key == "sphere":
+            # Keep sphere ordering available for incremental sorting before resolving display names.
+            direction = "DESC" if (sort_dir or "").strip().lower() == "desc" else "ASC"
+            source_table = f"""(
+                    SELECT * FROM {source_table}
+                    WHERE room_id = :room_id AND {where_clause}{filter_clause}
+                    ORDER BY sphere {direction}
+                )"""
+            filter_clause = ""
+        display_columns.append("selected.in_logic")
     display_joins = []
     optional_columns = (
         (
@@ -187,7 +210,7 @@ def _build_detail_row_query(
             SELECT * FROM (
                 SELECT
                     {selection_columns_sql}
-                FROM "{room_tables.master_table_name(room_id)}" m
+                FROM {source_table} m
                 {selection_joins_sql}
                 WHERE m.room_id = :room_id AND {where_clause}
             ) candidates
@@ -254,6 +277,9 @@ def get_unchecked_masterdata_rows(
     prioritize_progression_fillers: bool = True,
     *,
     view_mode: str,
+    show_logic: bool = False,
+    logic_filter: str = "all",
+    current_sphere: int | None = None,
 ) -> list[dict]:
     if view_mode not in {"open", "marked"}:
         raise ValueError(f"Unsupported room row view mode: {view_mode!r}")
@@ -274,14 +300,33 @@ def get_unchecked_masterdata_rows(
         use_player_ids=True,
     )
     where_clause = "check_status = 'Open'" if view_mode == "open" else "check_status IN ('Filler', 'Bugged')"
+    show_logic = view_mode == "open" and show_logic
+    logic_clause = ""
+    if show_logic:
+        if current_sphere is not None:
+            logic_clause += " AND (sphere <= :current_sphere OR in_logic)"
+            params["current_sphere"] = current_sphere
+        if logic_filter == "in":
+            logic_clause += " AND in_logic"
+        elif logic_filter == "out":
+            logic_clause += " AND NOT in_logic"
     query = _build_detail_row_query(
         room_id, where_clause, filter_clause, sort_by, sort_dir,
         prioritize_progression=view_mode == "marked" and prioritize_progression_fillers,
+        show_logic=show_logic,
+        logic_clause=logic_clause,
     )
     rows = _execute_row_query(
         room_id, query, {**params, "room_id": int(room_id)}, warning_message="Could not load unchecked masterdata rows for room_id=%s",
     )
-    return [{**_format_masterdata_row(row), "check_status": str(row.get("check_status") or "")} for row in rows]
+    result = []
+    for row in rows:
+        entry = _format_masterdata_row(row)
+        entry["check_status"] = str(row.get("check_status") or "")
+        if show_logic:
+            entry["in_logic"] = bool(row["in_logic"])
+        result.append(entry)
+    return result
 
 
 def get_checked_masterdata_rows(

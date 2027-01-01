@@ -1,0 +1,27 @@
+<div class="room-header">
+  <div id="room-heading">{% include "partials/room_heading.html" %}</div>
+  <div class="room-update">
+    <span>Last update: <strong id="last-room-update-label" data-utc="{{ room.last_update_iso or '' }}">-</strong></span>
+    <button type="button" id="trigger-room-refresh" class="btn nav"
+            data-refresh-pending="{{ '1' if room.refresh_request_pending else '0' }}"
+            data-status-url="{{ url_for('room_refresh_status', room_seed=room.seed) }}">
+      <span class="refresh-label">Refresh</span><span class="refresh-spinner" aria-hidden="true"></span>
+    </button>
+  </div>
+</div>
+<div class="room-tools">
+  {% set prefix = 'room_admin_' if room_table.user_toggle_endpoint else 'room_user_' %}
+  <nav class="room-tabs" aria-label="Checks">
+    {% for mode, label in [('all', 'Open'), ('collected', 'Collected'), ('marked', 'Marked')] %}
+      <a class="btn nav" href="{{ url_for(prefix ~ mode, room_seed=room.seed) }}"
+         {% if room_table.current_route_endpoint == prefix ~ mode %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <div class="room-panels">
+    <button type="button" class="btn nav" id="filters-toggle" aria-controls="room-filters" aria-expanded="false" hidden>Filters</button>
+    <button type="button" class="btn nav" id="summary-toggle" aria-controls="room-summary-region"
+            aria-expanded="false" hidden>Summary</button>
+  </div>
+</div>
+<div id="room-summary-region" hidden>{% include "partials/room_" ~ kind ~ "_summary.html" %}</div>
+<div id="room-limit-region">{% include "partials/room_" ~ kind ~ "_limit.html" %}</div>

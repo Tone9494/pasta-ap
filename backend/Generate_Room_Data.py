@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 import psycopg
-from psycopg import sql
 import requests
 
 MAINPATH = Path(__file__).resolve().parent.parent
@@ -91,24 +90,16 @@ class _RoomGenerationData:
         self.all_items_dict = all_items_dict
         self.all_locations_dict = all_locations_dict
         self.game_checksum_by_game = game_checksum_by_game
-        self.all_games = sorted(
-            {
-                *all_items_dict.keys(),
-                *all_locations_dict.keys(),
-                *(str(meta.get("game") or "").strip() for meta in all_players_id.values()),
-                *(str(meta.get("game") or "").strip() for meta in itemlink_groups_by_slot.values()),
-            }
-        )
+        games = set(all_items_dict) | set(all_locations_dict)
+        games.update(meta.get("game") for meta in all_players_id.values())
+        games.update(meta.get("game") for meta in itemlink_groups_by_slot.values())
+        self.all_games = sorted({str(game).strip() for game in games if game} - {""})
 
 
 def _ensure_directories() -> None:
     ROOM_EXTRACTED_DATA_DIR.mkdir(parents=True, exist_ok=True)
     DONE_DIR.mkdir(parents=True, exist_ok=True)
     FAILED_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def _room_master_table_identifier(room_id: int) -> sql.Identifier:
-    return sql.Identifier("room_items")
 
 
 def get_database_url() -> str:
@@ -842,26 +833,16 @@ def _refresh_room_reference_data(
     room_id: int,
     room_generation_data: _RoomGenerationData,
 ) -> tuple[dict[int, int], dict[tuple[str, int], int], dict[tuple[str, int], int]]:
-    master_table = _room_master_table_identifier(room_id)
     datapackage_id_by_game: dict[str, int] = {}
     item_entry_id_by_game_code: dict[tuple[str, int], int] = {}
     location_entry_id_by_game_code: dict[tuple[str, int], int] = {}
     player_id_by_slot_id: dict[int, int] = {}
 
-    games = sorted(
-        {
-            *(str(game).strip() for game in room_generation_data.all_games),
-            *(str(game).strip() for game in room_generation_data.all_items_dict.keys()),
-            *(str(game).strip() for game in room_generation_data.all_locations_dict.keys()),
-        }
-    )
-    games = [game for game in games if game]
-
     with connection.cursor() as cur:
-        cur.execute(sql.SQL("DELETE FROM {} WHERE room_id = %s").format(master_table), (int(room_id),))
+        cur.execute("DELETE FROM room_items WHERE room_id = %s", (int(room_id),))
         cur.execute("DELETE FROM room_players WHERE room_id = %s", (int(room_id),))
 
-        for game in games:
+        for game in room_generation_data.all_games:
             checksum = str(room_generation_data.game_checksum_by_game.get(game) or "").strip()
             datapackage_id, item_entry_ids, location_entry_ids = _load_or_create_datapackage(
                 cur,
@@ -954,17 +935,12 @@ def _write_masterdata(
     location_entry_id_by_game_code: dict[tuple[str, int], int],
 ) -> None:
     write_start = time.perf_counter()
-    table = _room_master_table_identifier(room_id)
     with connection.cursor() as cur:
-        cur.execute(sql.SQL("DELETE FROM {} WHERE room_id = %s").format(table), (int(room_id),))
-        if not room_rows:
-            connection.commit()
-            logger.info("DB write timing room_id=%s: total=%.2fs rows=0", room_id, time.perf_counter() - write_start)
-            return
-
-        copy_sql = sql.SQL(
-            "COPY {} (room_id, sphere, progression, finder_player_id, receiver_player_id, item_entry_id, location_entry_id) FROM STDIN"
-        ).format(table)
+        cur.execute("DELETE FROM room_items WHERE room_id = %s", (int(room_id),))
+        copy_sql = (
+            "COPY room_items (room_id, sphere, progression, finder_player_id, receiver_player_id, "
+            "item_entry_id, location_entry_id) FROM STDIN"
+        )
         with cur.copy(copy_sql) as copy:
             for row in room_rows:
                 finder_game = str(row["finder_game"])
@@ -1016,6 +992,7 @@ def _write_masterdata(
                         int(location_entry_id),
                     )
                 )
+        cur.execute("SELECT refresh_room_logic(%s)", (int(room_id),))
     connection.commit()
     logger.info(
         "DB write timing room_id=%s: total=%.2fs rows=%s",

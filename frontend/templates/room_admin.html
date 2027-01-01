@@ -2,103 +2,21 @@
 {% block title %}Room | PASTA{% endblock %}
 {% block styles %}
   <link rel="stylesheet" href="{{ url_for('static', filename='room.css') }}">
+  <script defer src="{{ url_for('static', filename='room_layout.js') }}"></script>
 {% endblock %}
 {% block content %}
-  <style>
-    .content-wrap {
-      width: min(1550px, 100%);
-      overflow-x: auto;
-      padding-right: 320px;
-    }
-    @media (max-width: 1600px) {
-      .content-wrap {
-        padding-right: 0;
-      }
-      .room-summary {
-        display: none;
-      }
-      .summary-hidden-warning {
-        display: block;
-      }
-    }
-  </style>
-  <div class="summary-hidden-warning" data-summary-hidden-warning>
-    Summary is hidden because the screen is too narrow.
-    <button type="button" class="summary-warning-dismiss" data-summary-warning-dismiss aria-label="Dismiss summary warning">x</button>
-  </div>
-  <script src="{{ url_for('static', filename='room_summary_warning.js') }}"></script>
-  <script>
-    window.initializeRoomSummaryWarning(document.querySelector("[data-summary-hidden-warning]"));
-  </script>
+  {% set kind = "admin" %}
+  {% set show_summary = room_table.user_summary_mode|default('standard') != 'hidden' %}
   <script id="room-live-config" type="application/json">{{ room_live_config|tojson }}</script>
-  <section class="card" style="position:relative;overflow:visible;">
-    <div id="room-heading">{% include "partials/room_admin_heading.html" %}</div>
-    <div style="margin:8px 0 0;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;">
-      <span style="color:#94a3b8;font-size:0.9rem;">Last update: <strong id="last-room-update-label" data-utc="{{ room.last_update_iso or '' }}" style="color:#e2e8f0;">-</strong></span>
-      <button
-        type="button"
-        id="trigger-room-refresh"
-        class="btn nav"
-        style="padding:6px 12px;"
-        data-refresh-pending="{{ '1' if room.refresh_request_pending else '0' }}"
-        data-status-url="{{ url_for('room_refresh_status', room_seed=room.seed) }}"
-      >
-        <span class="refresh-label">Refresh</span><span class="refresh-spinner" aria-hidden="true"></span>
-      </button>
-    </div>
-    <div
-      id="tablet-landscape-hint"
-      style="display:none;margin:12px auto 0;max-width:620px;padding:10px 12px;border:1px solid #92400e;background:#3b2b12;color:#fde68a;border-radius:10px;text-align:center;font-weight:600;"
-    >
-      Best tablet experience: please use landscape orientation.
-    </div>
-    <script>
-      (function () {
-        const hintEl = document.getElementById("tablet-landscape-hint");
-        window.addEventListener("DOMContentLoaded", function () {
-          if (typeof window.initializeRoomRefreshAndTime !== "function") return;
-          window.initializeRoomRefreshAndTime({
-            lastUpdateSelector: "#last-room-update-label",
-            refreshButtonSelector: "#trigger-room-refresh",
-          });
-        });
-        if (!hintEl) return;
-
-        function updateHintVisibility() {
-          const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
-          const isTabletWidth = window.matchMedia("(min-width: 768px) and (max-width: 1180px)").matches;
-          const isPortrait = window.matchMedia("(orientation: portrait)").matches;
-          hintEl.style.display = (isTouchDevice && isTabletWidth && isPortrait) ? "block" : "none";
-        }
-
-        updateHintVisibility();
-        window.addEventListener("resize", updateHintVisibility);
-        window.addEventListener("orientationchange", updateHintVisibility);
-      })();
-    </script>
-    <div style="margin:10px 0 0;display:flex;justify-content:center;gap:10px;">
-      <a
-        class="btn nav"
-        href="{{ url_for('room_admin_all', room_seed=room.seed) }}"
-        style="{% if room_table.admin_view_mode == 'all' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
-      >Show Open Locations</a>
-      <a
-        class="btn nav"
-        href="{{ url_for('room_admin_collected', room_seed=room.seed) }}"
-        style="{% if room_table.admin_view_mode == 'collected' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
-      >Show collected Locations</a>
-      <a
-        class="btn nav"
-        href="{{ url_for('room_admin_marked', room_seed=room.seed) }}"
-        style="{% if room_table.admin_view_mode == 'marked' %}background:#1d4ed8;border-color:#93c5fd;color:#ffffff;box-shadow:0 0 0 2px rgba(147,197,253,0.45) inset;font-weight:700;{% endif %}"
-      >Show marked Fillers</a>
-    </div>
-    <div id="room-limit-region">{% include "partials/room_admin_limit.html" %}</div>
-
-    <form method="post" action="{{ url_for(room_table.current_route_endpoint, room_seed=room.seed) }}" class="open-toolbar">
+  <section class="card room-card room-admin">
+    {% include "partials/room_controls.html" %}
+    <form id="room-filters" method="post" action="{{ url_for(room_table.current_route_endpoint, room_seed=room.seed) }}" class="open-toolbar">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       {% if room_table.summary_progression %}
         <input type="hidden" name="summary_progression" value="1">
+      {% endif %}
+      {% if room_table.summary_in_logic %}
+        <input type="hidden" name="summary_in_logic" value="1">
       {% endif %}
       <label>
         Sort by
@@ -115,39 +33,7 @@
           <option value="desc" {% if room_table.sort_dir == 'desc' %}selected{% endif %}>Descending</option>
         </select>
       </label>
-      <label>
-        Slots
-        <details class="finder-popout">
-          <summary>
-            {% set finder_count = room_table.filter_finders|length %}
-            Select Slots{% if finder_count > 0 %} ({{ finder_count }}){% endif %}
-          </summary>
-          <div class="finder-panel">
-            <input class="finder-search" type="search" placeholder="Search slots..." aria-label="Search slots" autocomplete="off">
-            <input type="hidden" name="filter_finder_mine" value="0">
-            <label class="finder-option mine">
-              <input id="filter-finder-all" type="checkbox">
-              All
-            </label>
-            <label class="finder-option mine">
-              <input id="filter-finder-mine" type="checkbox" name="filter_finder_mine" value="1" {% if room_table.filter_finder_mine %}checked{% endif %}>
-              Mine
-            </label>
-            {% for finder_value in room_table.finder_display_options %}
-              <label class="finder-option">
-                <input
-                  type="checkbox"
-                  name="filter_finder"
-                  value="{{ finder_value }}"
-                  data-is-mine="{% if finder_value in room_table.claimed_slots %}1{% else %}0{% endif %}"
-                  {% if finder_value in room_table.filter_finders %}checked{% endif %}
-                >
-                {{ finder_value }}
-              </label>
-            {% endfor %}
-          </div>
-        </details>
-      </label>
+      {% include "partials/room_slot_filter.html" %}
       {% if room_table.show_column_progression %}
         <label>
           Progression
@@ -170,6 +56,16 @@
               {% endfor %}
             </div>
           </details>
+        </label>
+      {% endif %}
+      {% if room_table.show_logic %}
+        <label>
+          Logic
+          <select name="filter_logic">
+            <option value="all" {% if room_table.filter_logic == 'all' %}selected{% endif %}>All</option>
+            <option value="in" {% if room_table.filter_logic == 'in' %}selected{% endif %}>In Logic Only</option>
+            <option value="out" {% if room_table.filter_logic == 'out' %}selected{% endif %}>Out of Logic Only</option>
+          </select>
         </label>
       {% endif %}
       {% set sphere_min_bound = 1 %}
@@ -202,6 +98,7 @@
     </form>
 
     <div style="margin-top:18px;">
+      {% include "partials/room_open_counts.html" %}
       <div class="room-table-scroll">
         <table class="room-table">
         <thead>{% include "partials/room_admin_head.html" %}</thead>
@@ -209,8 +106,6 @@
         </table>
       </div>
     </div>
-
-    <div id="room-summary-region">{% include "partials/room_admin_summary.html" %}</div>
 
 
 
@@ -261,7 +156,7 @@
         let slotCountBody = document.getElementById("slot-count-body");
         let slotCountClose = document.getElementById("slot-count-close");
         let slotCountSort = document.getElementById("slot-count-sort");
-        const slotCountProgressionOnly = document.getElementById("slot-count-progression-only");
+        let slotCountProgressionOnly;
         let slotCountRows = [];
         let slotCountSortDir = "desc";
         let slotCountBaseUrl = "";
@@ -348,9 +243,10 @@
           if (!url) return;
           slotCountBaseUrl = url;
           slotCountSortDir = "desc";
-          slotCountTitle.textContent = button.dataset.sphereLabel || "Sphere";
+          const initialUrl = new URL(url, window.location.href);
+          const inLogic = initialUrl.searchParams.get("in_logic") === "1";
+          slotCountTitle.textContent = (button.dataset.sphereLabel || "Sphere") + (inLogic ? " (In Logic)" : "");
           if (slotCountProgressionOnly) {
-            const initialUrl = new URL(url, window.location.href);
             slotCountProgressionOnly.checked = initialUrl.searchParams.get("progression") === "1";
           }
           slotCountModal.style.display = "flex";
@@ -369,6 +265,8 @@
           slotCountBody = document.getElementById("slot-count-body");
           slotCountClose = document.getElementById("slot-count-close");
           slotCountSort = document.getElementById("slot-count-sort");
+          slotCountProgressionOnly = document.getElementById("slot-count-progression-only");
+          if (slotCountProgressionOnly) slotCountProgressionOnly.onchange = loadSlotCounts;
           if (slotCountClose) slotCountClose.onclick = closeSlotCountModal;
           if (slotCountModal) slotCountModal.onclick = function (event) {
             if (event.target === slotCountModal) closeSlotCountModal();
@@ -384,7 +282,7 @@
         window.initializeRoomFilterControls(document.querySelector("form.open-toolbar"));
 
         document.addEventListener("change", function (event) {
-          if (event.target.matches("#summary-progress-form input[name='summary_progression']")) {
+          if (event.target.matches("#summary-progress-form input[type='checkbox']")) {
             event.target.form.submit();
           }
         });

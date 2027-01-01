@@ -58,7 +58,7 @@ environment variables, with later sources taking precedence. Examples are in
 | Setting | Use |
 | --- | --- |
 | `DATABASE_URL` | Shared PostgreSQL database; accepts `postgresql://` and `postgresql+psycopg://`. |
-| `DEV` | Defaults to `false`. True disables scheduled tracker refreshes, schedule initialization and timed Cheesy syncs. Manual and admin-open requests remain active. |
+| `DEV` | Defaults to `false`. True disables scheduled tracker refreshes, schedule initialization and timed Cheesy syncs. Manual and admin-open requests remain active. Queued releases can open WSS connections. |
 | `PERFORMANCE_METRICS_ENABLED` | Enables technical measurements; defaults to `true`. |
 | `PERFORMANCE_REQUEST_SAMPLE_RATE` | Shared frontend measurement setting; defaults to `0.10`. |
 | `PERFORMANCE_SLOW_REQUEST_MS` | Shared frontend measurement setting; defaults to `750`. |
@@ -176,7 +176,7 @@ pending moves.
 | --- | --- |
 | `tracked_rooms` | Active room identity, tracker link and lifecycle status. |
 | `room_options` | Queue flags, collected count, revision, schedules, release settings and Cheesy tracker ID. |
-| `room_players` | Numeric slots, claims, datapackage references, collected counters and activity timestamps. |
+| `room_players` | Numeric slots, claims, datapackage references, collected counters, activity timestamps and sphere limits. |
 | `room_itemlink_members` | Global ItemLink group/member player ID pairs scoped to a room. |
 | `fact_datapackages` / `fact_datapackage_entries` | Shared game/checksum packages and numeric item/location mappings. |
 | `room_items` | Sphere, progression, player/item/location references, `check_status`, `checked_at`, `hinted` and `request_release`. |
@@ -184,19 +184,23 @@ pending moves.
 | `room_latest_player_activity` | Latest player activity timestamp per room. |
 | `tracked_rooms_done` | Independent archive with completion/deletion status, `done_at` and `total_checks`. |
 
-`hinted` is a stored boolean with default `false`. The view displays empty mapping
+`hinted` records whether the Archipelago tracker has reported a hint for the
+check. It defaults to `false`. The view displays empty mapping
 texts as `Unknown Item (ID:<code>)` and `Unknown Location (ID:<code>)`.
 Setup installs a partial refresh index on `(room_id, location_entry_id,
 finder_player_id) WHERE check_status IS DISTINCT FROM 'Checked'`.
 
 Setup also installs a partial index on `(room_id, receiver_player_id, sphere)`
 where `(progression & 1) <> 0 AND check_status IS DISTINCT FROM 'Checked'`.
-The resolved view aggregates missing progression from the shared table, grouped by room,
-and includes ItemLink groups when calculating each finder's inclusive sphere
-limit. A check is `in_logic` when its sphere is at or below that limit; all checks
-are in logic when the finder has received every relevant progression item.
-Only `Checked` confirms receipt. All stored spheres use this rule. The Boolean
-is calculated on reads for every row, including collected checks, and is exposed alongside `room_id`. `checked_at` exposes the stored confirmation time.
+After copying checks, the generator calls `refresh_room_logic(room_id)` before
+committing. For each player, every `Checked` copy covers the earliest uncovered
+progression occurrence of the same item ID across direct receipts and ItemLink
+groups. The calculation stores the first uncovered sphere and one blocking
+item ID in `room_players.in_logic_sphere` and `in_logic_blocker_item_id`.
+The views mark a check as `in_logic` when
+its sphere is at or below the finder's limit. A null limit includes all
+spheres. This rule also applies to collected checks. `checked_at` exposes
+the stored confirmation time.
 
 `Open` is open; `Filler` and `Bugged` are marked; `Release` and `Checked` appear as
 collected. Tracker confirmation sets `Checked` and initializes a missing
@@ -256,7 +260,35 @@ counts, activity and the room total are persisted in that order for increased
 totals, including when no slot requires check-row processing or no matching
 check row changes. Tracker totals determine whether checks are new.
 
-Check writes, total/slot counters, activity, deadline, status and successful
+Every valid manual and automatic refresh reads hints from the same tracker
+response, including when the collected count is unchanged. The worker
+deduplicates hints across players and ItemLink members by the hint's finder
+slot and numeric location code. It resolves locations through the finder's
+datapackage within the room. Both found and unfound hints set `hinted` to
+`true`. Missing, malformed or partial hint lists never clear a flag.
+Hints have no effect on check status, releases, sphere logic or scheduling.
+
+After the refresh commits, the worker caches matched pairs by room and tracker
+URL only for rooms whose resulting status is `ready`. A transition to `stale`
+evicts the room. Stale rooms still synchronize hints with PostgreSQL and
+rebuild their cache when they return to `ready`. Only uncached pairs reach
+PostgreSQL. Unresolved pairs are retried when reported again.
+The cache retains up to 512 rooms and 250,000 pairs in
+total, evicting the least recently refreshed entries first. Larger individual
+sets bypass caching. Reconnecting clears the cache, and successful cleanup
+discards the room's entry. A cold cache checks all reported pairs and writes
+only missing flags. The `tracker_hint_sync` phase measures the cache lookup
+and database work for nonempty hint sets.
+
+Each batch returns receiver and item IDs for all newly confirmed checks,
+including Useful and Filler copies. The worker sends distinct pairs to
+`refresh_room_logic` once after all batches and skips the call for an empty set.
+For receivers and ItemLink members, a matching blocker triggers recalculation
+from all stored checks. Multiple copies of the same item count individually.
+If several items block the same sphere, the stored blocker can change while
+the sphere stays fixed.
+
+Check and hint writes, sphere limits, total/slot counters, activity, deadline, status and successful
 manual-flag completion commit together. Automatic refreshes preserve manual
 requests submitted during their HTTP call. Counter changes and reopened
 checks publish a view revision. Completion cleanup belongs to the same refresh transaction.
@@ -439,7 +471,8 @@ Manual refreshes and other jobs emit start/finish events. Stored automatic
 refreshes cannot establish overall counts, failure rates or latency distributions.
 
 Refresh phases separate HTTP, JSON, payload processing, slot lookup, batch
-preparation, SQL and metadata. Completion checking, scheduling and commit are
+preparation, check SQL, sphere limit updates (`tracker_logic_update_sql`)
+and metadata. Completion checking, scheduling and commit are
 measured separately. Parent and nested durations must not be added. Check-update
 SQL totaling at least one second produces one log with room ID, job token,
 database backend PID, batch/pair counts, SQL times and changed row count. A log

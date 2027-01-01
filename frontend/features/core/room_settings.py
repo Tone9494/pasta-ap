@@ -10,6 +10,7 @@ from database.models import TrackerLink
 
 logger = logging.getLogger(__name__)
 ROOM_VISIBILITY_MODES = frozenset({"public", "link_only", "private"})
+IN_LOGIC_VISIBILITY_MODES = frozenset({"disabled", "highlight_only", "show_all_in_logic"})
 
 
 class RoomOptions(TypedDict):
@@ -20,6 +21,7 @@ class RoomOptions(TypedDict):
     is_private: bool
     is_link_only: bool
     user_summary_mode: str
+    in_logic_visibility: str
 
 
 class RoomOptionsReadError(RuntimeError):
@@ -35,6 +37,7 @@ def _default_room_options() -> RoomOptions:
         "is_private": False,
         "is_link_only": False,
         "user_summary_mode": "standard",
+        "in_logic_visibility": "disabled",
     }
 
 
@@ -50,7 +53,8 @@ def get_room_options_for_room_id(db_session, room_id: int) -> RoomOptions:
                     show_column_item,
                     is_private,
                     is_link_only,
-                    user_summary_mode
+                    user_summary_mode,
+                    in_logic_visibility
                 FROM room_options
                 WHERE room_id = :room_id
                 """
@@ -74,6 +78,7 @@ def get_room_options_for_room_id(db_session, room_id: int) -> RoomOptions:
         "is_private": bool(row.get("is_private")),
         "is_link_only": bool(row.get("is_link_only")),
         "user_summary_mode": room_spheres.normalize_user_summary_mode(row.get("user_summary_mode")),
+        "in_logic_visibility": row.get("in_logic_visibility") or "disabled",
     }
 
 
@@ -87,7 +92,10 @@ def rename_room_name(
     is_private: bool | None = None,
     user_summary_mode: str | None = None,
     is_link_only: bool | None = None,
+    in_logic_visibility: str | None = None,
 ) -> bool:
+    if in_logic_visibility is not None and in_logic_visibility not in IN_LOGIC_VISIBILITY_MODES:
+        raise ValueError("Invalid In Logic visibility")
     if user_summary_mode is not None and user_summary_mode not in room_spheres.USER_SUMMARY_MODES:
         raise ValueError("Invalid user summary mode")
     if is_private and is_link_only:
@@ -114,6 +122,7 @@ def rename_room_name(
                 ("is_private", is_private),
                 ("is_link_only", is_link_only),
                 ("user_summary_mode", user_summary_mode),
+                ("in_logic_visibility", in_logic_visibility),
             )
         )
         tracker_uid = checks.extract_tracker_uid(str(row.tracker_link or ""))
@@ -131,7 +140,8 @@ def rename_room_name(
                         show_column_item,
                         is_private,
                         is_link_only,
-                        user_summary_mode
+                        user_summary_mode,
+                        in_logic_visibility
                     )
                     VALUES (
                         :room_id,
@@ -143,7 +153,8 @@ def rename_room_name(
                         :show_column_item,
                         :is_private,
                         :is_link_only,
-                        :user_summary_mode
+                        :user_summary_mode,
+                        :in_logic_visibility
                     )
                     ON CONFLICT (room_id) DO UPDATE
                         SET tracker_uid = EXCLUDED.tracker_uid,
@@ -153,12 +164,14 @@ def rename_room_name(
                             show_column_item = EXCLUDED.show_column_item,
                             is_private = EXCLUDED.is_private,
                             is_link_only = EXCLUDED.is_link_only,
-                            user_summary_mode = EXCLUDED.user_summary_mode
+                            user_summary_mode = EXCLUDED.user_summary_mode,
+                            in_logic_visibility = EXCLUDED.in_logic_visibility
                     """
                 ),
                 {
                     "room_id": int(row.id),
                     "tracker_uid": tracker_uid,
+                    "in_logic_visibility": in_logic_visibility or current_options["in_logic_visibility"],
                     "minimal_sphere_shown": (
                         int(minimal_sphere_shown_value)
                         if minimal_sphere_shown_value is not None

@@ -24,133 +24,135 @@
       });
     }
 
-    const mineFinderCheckbox = document.getElementById("filter-finder-mine");
-    const allFinderCheckbox = document.getElementById("filter-finder-all");
-    let finderCheckboxes = Array.from(
-      document.querySelectorAll(".finder-panel input[type='checkbox'][name='filter_finder']")
-    );
-    let mineSlotCheckboxes = finderCheckboxes.filter(
-      (finderCheckbox) => finderCheckbox.dataset.isMine === "1"
-    );
+    const slots = filterForm.querySelector("#finder-slots");
+    const users = filterForm.querySelector("#finder-users");
+    const modes = filterForm.querySelectorAll(".finder-modes button");
     const finderSearch = filterForm.querySelector(".finder-search");
+    const finderPopout = finderSearch.closest(".finder-popout");
+    const list = filterForm.querySelector(".finder-list");
+    const all = filterForm.querySelector("#filter-finder-all");
+    const mine = filterForm.querySelector("#filter-finder-mine");
+    const selections = new Map();
+    let renderedGroups;
 
     function filterFinderOptions() {
-      const searchText = finderSearch ? finderSearch.value.toLowerCase() : "";
-      finderCheckboxes.forEach((finderCheckbox) => {
-        finderCheckbox.closest(".finder-option").hidden = !finderCheckbox.value.toLowerCase().includes(searchText);
-      });
-    }
-
-    if (finderSearch) {
-      const finderPopout = finderSearch.closest(".finder-popout");
-      finderSearch.addEventListener("input", filterFinderOptions);
-      finderSearch.addEventListener("keydown", function (event) {
-        if (event.key === "Enter" && !event.isComposing) event.preventDefault();
-      });
-      finderPopout.addEventListener("toggle", function () {
-        if (finderPopout.open) {
-          finderSearch.focus();
-        } else {
-          finderSearch.value = "";
-          filterFinderOptions();
+      const searchText = finderSearch.value.toLowerCase();
+      if (!slots.hidden) {
+        for (const input of selections.get(all)) {
+          input.closest(".finder-option").hidden = !input.value.toLowerCase().includes(searchText);
         }
-      });
-    }
-
-    function setAllSlotFilterSelection() {
-      finderCheckboxes.forEach((finderCheckbox) => {
-        finderCheckbox.checked = true;
-      });
-      if (mineFinderCheckbox) {
-        mineFinderCheckbox.checked = false;
-        mineFinderCheckbox.indeterminate = false;
+      } else {
+        for (const row of users.children) {
+          row.hidden = !row.dataset.name.toLowerCase().includes(searchText);
+        }
       }
-      syncAllFinderCheckboxState();
-      syncMineFinderCheckboxState();
     }
 
-    function setMineSlotFilterSelection() {
-      finderCheckboxes.forEach((finderCheckbox) => {
-        finderCheckbox.checked = finderCheckbox.dataset.isMine === "1";
-      });
-      if (mineFinderCheckbox) {
-        mineFinderCheckbox.checked = mineSlotCheckboxes.length > 0;
-        mineFinderCheckbox.indeterminate = false;
-      }
-      syncAllFinderCheckboxState();
-      syncMineFinderCheckboxState();
-    }
-
-    function syncAllFinderCheckboxState() {
-      if (!allFinderCheckbox) return;
-      if (finderCheckboxes.length === 0) {
-        allFinderCheckbox.checked = false;
-        allFinderCheckbox.indeterminate = false;
-        allFinderCheckbox.disabled = true;
-        return;
-      }
-      const checkedCount = finderCheckboxes.filter((finderCheckbox) => finderCheckbox.checked).length;
-      allFinderCheckbox.disabled = false;
-      allFinderCheckbox.checked = checkedCount === finderCheckboxes.length;
-      allFinderCheckbox.indeterminate = checkedCount > 0 && checkedCount < finderCheckboxes.length;
-    }
-
-    function syncMineFinderCheckboxState() {
-      if (!mineFinderCheckbox) return;
-      if (mineSlotCheckboxes.length === 0) {
-        mineFinderCheckbox.checked = false;
-        mineFinderCheckbox.indeterminate = false;
-        mineFinderCheckbox.disabled = true;
-        return;
-      }
-      const checkedCount = mineSlotCheckboxes.filter((finderCheckbox) => finderCheckbox.checked).length;
-      mineFinderCheckbox.disabled = false;
-      mineFinderCheckbox.checked = checkedCount === mineSlotCheckboxes.length;
-      mineFinderCheckbox.indeterminate = checkedCount > 0 && checkedCount < mineSlotCheckboxes.length;
-    }
-
-    if (allFinderCheckbox) {
-      allFinderCheckbox.addEventListener("change", function () {
-        const nextChecked = allFinderCheckbox.checked;
-        finderCheckboxes.forEach((finderCheckbox) => {
-          finderCheckbox.checked = nextChecked;
-        });
-        allFinderCheckbox.indeterminate = false;
-        syncMineFinderCheckboxState();
-      });
-    }
-
-    document.addEventListener("change", function (event) {
-      if (!event.target.matches("input[name='filter_finder']")) return;
-      syncAllFinderCheckboxState();
-      syncMineFinderCheckboxState();
-    });
-    document.addEventListener("room-live-updated", function (event) {
-      finderCheckboxes = Array.from(document.querySelectorAll("input[name='filter_finder'][type='checkbox']"));
-      mineSlotCheckboxes = finderCheckboxes.filter(function (input) { return input.dataset.isMine === "1"; });
+    function resetSearch() {
+      finderSearch.value = "";
+      list.scrollTop = 0;
       filterFinderOptions();
-      syncAllFinderCheckboxState();
-      syncMineFinderCheckboxState();
+    }
+
+    modes.forEach(button => {
+      button.addEventListener("click", () => {
+        const showUsers = button.getAttribute("aria-controls") === users.id;
+        if (showUsers === slots.hidden) return;
+        slots.hidden = showUsers;
+        users.hidden = !showUsers;
+        modes.forEach(mode => mode.setAttribute("aria-pressed", String(mode === button)));
+        const label = showUsers ? "Search users" : "Search slots";
+        finderSearch.placeholder = label + "...";
+        finderSearch.setAttribute("aria-label", label);
+        resetSearch();
+      });
+    });
+    finderSearch.addEventListener("input", () => {
+      list.scrollTop = 0;
+      filterFinderOptions();
+    });
+    finderSearch.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+    });
+    finderPopout.addEventListener("toggle", function () {
+      if (!finderPopout.open) resetSearch();
+      else if (!window.matchMedia("(pointer: coarse)").matches) finderSearch.focus();
+    });
+
+    function renderUsers(groups) {
+      const rows = document.createDocumentFragment();
+      for (const group of groups) {
+        const row = document.createElement("label");
+        row.className = "finder-option";
+        row.dataset.name = group.name ?? "Unclaimed";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        const count = document.createElement("span");
+        count.className = "finder-user-count";
+        count.textContent = group.slots.length;
+        row.append(input, document.createTextNode(row.dataset.name), count);
+        rows.append(row);
+      }
+      users.replaceChildren(rows);
+    }
+
+    // Only the individual slot checkboxes carry the selected names into the form.
+    function rebuildSelections(groups) {
+      const inputs = Array.from(slots.querySelectorAll("input[name='filter_finder']"));
+      selections.clear();
+      selections.set(all, inputs);
+      selections.set(mine, inputs.filter(input => input.dataset.isMine === "1"));
+      if (!users) return;
+      if (groups && JSON.stringify(groups) !== JSON.stringify(renderedGroups)) {
+        renderUsers(groups);
+        renderedGroups = groups;
+      }
+      const byName = new Map(inputs.map(input => [input.value, input]));
+      renderedGroups.forEach((group, index) => {
+        const checkbox = users.children[index].querySelector("input");
+        selections.set(checkbox, group.slots.map(name => byName.get(name)).filter(Boolean));
+      });
+    }
+
+    function syncSelections() {
+      for (const [checkbox, inputs] of selections) {
+        const count = inputs.reduce((sum, input) => sum + Number(input.checked), 0);
+        checkbox.disabled = inputs.length === 0;
+        checkbox.checked = count > 0 && count === inputs.length;
+        checkbox.indeterminate = count > 0 && count < inputs.length;
+        if (checkbox === all) {
+          finderPopout.querySelector("summary").textContent = count ? "Select Slots (" + count + ")" : "Select Slots";
+        }
+      }
+    }
+
+    function setQuickSelection(onlyMine) {
+      for (const input of selections.get(all)) {
+        input.checked = !onlyMine || input.dataset.isMine === "1";
+      }
+      syncSelections();
+    }
+
+    finderPopout.addEventListener("change", event => {
+      const group = selections.get(event.target);
+      if (group) {
+        for (const input of group) input.checked = event.target.checked;
+      }
+      if (group || event.target.name === "filter_finder") syncSelections();
+    });
+
+    document.addEventListener("room-live-updated", function (event) {
+      rebuildSelections(event.detail?.slotGroups);
+      filterFinderOptions();
+      syncSelections();
       if (event.detail && !event.detail.preserveInput) {
         appliedFilterStateKey = serializeFilterState();
         syncApplyButtonDirtyState();
       }
     });
 
-    if (mineFinderCheckbox) {
-      mineFinderCheckbox.addEventListener("change", function () {
-        const nextChecked = mineFinderCheckbox.checked;
-        mineSlotCheckboxes.forEach((finderCheckbox) => {
-          finderCheckbox.checked = nextChecked;
-        });
-        mineFinderCheckbox.indeterminate = false;
-        syncAllFinderCheckboxState();
-        syncMineFinderCheckboxState();
-      });
-    }
-
-    syncAllFinderCheckboxState();
-    syncMineFinderCheckboxState();
+    rebuildSelections(users ? JSON.parse(users.dataset.groups) : []);
+    syncSelections();
 
     if (window.initializeRoomSphereRange) window.initializeRoomSphereRange();
 
@@ -201,9 +203,9 @@
       button.addEventListener("click", function () {
         const mode = String(button.dataset.slotFilter || "").trim();
         if (mode === "mine") {
-          setMineSlotFilterSelection();
+          setQuickSelection(true);
         } else if (mode === "all") {
-          setAllSlotFilterSelection();
+          setQuickSelection(false);
         } else {
           return;
         }

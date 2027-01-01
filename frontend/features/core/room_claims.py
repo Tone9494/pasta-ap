@@ -1,6 +1,7 @@
 """Slot claims, claim lists and room permission checks."""
 
 import logging
+from collections import Counter
 
 from sqlalchemy import text
 
@@ -140,6 +141,8 @@ def get_room_claim_slot_entries(room_id: int) -> list[dict]:
         try:
             rows = db_session.execute(query, {"room_id": int(room_id)}).mappings().all()
         except Exception:
+            if room_live_updates.strict_reads_enabled():
+                raise
             logger.warning("Could not load claim slot entries for room_id=%s", room_id, exc_info=True)
             return []
     return [
@@ -150,6 +153,43 @@ def get_room_claim_slot_entries(room_id: int) -> list[dict]:
         }
         for row in rows
     ]
+
+
+def get_slot_filter_claims(viewer_id: str, room_id: int) -> tuple[set[str], list[dict]]:
+    """Load Mine and the user list from the same room snapshot."""
+    if not viewer_id:
+        return set(), []
+    entries = get_room_claim_slot_entries(room_id)
+    mine = {entry["slotname"] for entry in entries if entry["claimed_by_discord_id"] == viewer_id}
+    return mine, entries
+
+
+def build_slot_filter_groups(entries: list[dict], viewer_id: str, finders: list[str]) -> list[dict]:
+    """Expose only the display names and selectable slots for this view."""
+    if not viewer_id or not entries:
+        return []
+    available = set(finders)
+    slots: dict[str, list[str]] = {}
+    names: dict[str, str] = {}
+    for entry in entries:
+        slot = entry["slotname"]
+        if slot not in available:
+            continue
+        owner = entry["claimed_by_discord_id"]
+        slots.setdefault(owner, []).append(slot)
+        name = entry["claim_username"]
+        names[owner] = name if name and name != owner else "Unknown user"
+
+    groups = []
+    if "" in slots:
+        groups.append({"name": None, "slots": slots.pop("")})
+    counts = Counter(names[owner].casefold() for owner in slots)
+    for owner in sorted(slots, key=lambda key: (key != viewer_id, names[key].casefold(), slots[key][0])):
+        name = names[owner]
+        if counts[name.casefold()] > 1 or name.casefold() in {"all", "unclaimed"}:
+            name = f"{name} ({slots[owner][0]})"
+        groups.append({"name": name, "slots": slots[owner]})
+    return groups
 
 
 def room_has_name(db_session, room_id: int) -> bool:
