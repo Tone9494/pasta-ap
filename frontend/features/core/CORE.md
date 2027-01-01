@@ -616,7 +616,22 @@ settings or trigger delivery. Routes enforce login, admin/creator permissions,
 CSRF and a positive numeric port. The server does not impose a 65535 upper bound
 in its port parser.
 
-Release actions save settings, verify the connection and then request work.
+The Release page prepares a confirmation dialog for each nonempty selection.
+The sphere dialog identifies the active release sphere and the item count.
+The marked dialog counts Filler and Bugged checks separately across all spheres
+and warns about progression items in either group (bit 0). Cancel closes the
+dialog without submitting. Confirmation disables the form buttons while the
+request is pending. Save Settings works independently.
+
+The counts describe the selection at page load. A sphere confirmation sends
+the displayed sphere number. The route requires it to match the active release
+sphere before saving settings. The queue update checks the active sphere again
+in the same SQL statement that flags the remaining eligible checks. Refreshes
+can change the counts without invalidating the number. A delayed request for
+another sphere queues nothing. A marked release uses the markings at queue
+time, including any newly marked progression items.
+
+Confirmed release actions save settings, verify the connection and then request work.
 The probe selects an eligible claimable slot, preferring one owned by the
 requesting admin, and connects to `wss://<allowlisted-tracker-host>:<port>` using
 the slot name, game, room password and a normalized requester tag. It sends
@@ -637,8 +652,9 @@ values; the probe converts an empty password to `None` before building the
 payload. The probe's tolerant packet parser and bounded receive loop remain
 specific to connection verification.
 
-A marked release selects `Filler` and `Bugged`. A sphere release includes Open
-checks through the release sphere and changes selected Open checks to Filler.
+A marked release selects unrequested `Filler` and `Bugged` checks across all
+spheres. A sphere release selects eligible `Open`, `Filler` and `Bugged` checks
+in the confirmed sphere and changes selected `Open` checks to `Filler`.
 Requests publish the per-check work, the requesting admin's room-level pending
 signal and the view revision together. Missing options or a failed signal write
 roll back the check changes. Empty selections create no new signal.

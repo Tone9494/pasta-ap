@@ -161,11 +161,15 @@ individual counts. Percentages are truncated to two decimals. Pure helpers calcu
 selection bounds and format text; the route owns authorization and loading.
 
 Release settings contain the room port/password and creator-only policy. The
-policy is enforced on the server. A permitted release verifies the AP connection
-and player count before queuing eligible rows. Row requests and the room-level
+policy is enforced on the server. A confirmation dialog shows the item count
+and the active sphere or separate Filler and Bugged counts. It highlights
+progression items in the marked selection. The server checks the confirmed
+sphere number before probing the AP connection and again when queuing the
+release. The queue uses current eligible checks, so new Filler and Bugged
+markings can be included in a marked release. Row requests and the room-level
 pending signal commit together. Empty selections leave the signal unchanged.
-The backend
-verifies the player count on each connection before sending location checks.
+The backend verifies the player count on each connection before sending
+location checks.
 Both refresh modes can confirm checks. Only a successful automatic refresh
 reopens unconfirmed releases for reported slots.
 

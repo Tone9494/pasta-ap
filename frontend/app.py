@@ -61,18 +61,29 @@ ROOM_CREATION_DENIED_MESSAGE = (
 
 # Small helpers used by the routes below.
 
+RELEASE_FILLERS = "release_all_user_fillers"
+RELEASE_SPHERE = "release_active_sphere"
+
+
 def _render_manage_room_release(
     room: dict,
     *,
     release_message: str,
     release_field_errors: dict[str, str],
-    release_active_sphere_text: str,
+    current_sphere: int | None,
     room_port_value: str,
     room_password_value: str,
     only_creator_can_release: bool,
     release_controls_locked: bool,
     is_room_creator: bool,
 ):
+    previews = {}
+    if not release_controls_locked:
+        room_id = int(room["id"])
+        previews[RELEASE_FILLERS] = room_releases.get_release_preview(room_id, None)
+        if current_sphere is not None:
+            previews[RELEASE_SPHERE] = room_releases.get_release_preview(room_id, current_sphere)
+
     return render_template(
         "manage_room.html",
         room=room,
@@ -80,7 +91,8 @@ def _render_manage_room_release(
         room_admin_followers=[],
         release_message=release_message,
         release_field_errors=release_field_errors,
-        release_active_sphere_text=release_active_sphere_text,
+        release_sphere=current_sphere,
+        release_previews=previews,
         room_port_value=room_port_value,
         room_password_value=room_password_value,
         only_creator_can_release=only_creator_can_release,
@@ -155,7 +167,6 @@ def _build_manage_room_release_context(room: dict, user_id: str) -> dict[str, ob
     return {
         "room_id_value": room_id_value,
         "current_sphere": current_sphere,
-        "release_active_sphere_text": str(current_sphere) if current_sphere is not None else "No open checks",
         "is_room_creator": is_room_creator,
         "only_creator_can_release": only_creator_can_release,
         "release_controls_locked": bool(only_creator_can_release and not is_room_creator),
@@ -1043,7 +1054,6 @@ def manage_room_release(room_seed: str):
     room_id_value = int(room_id_value_raw) if isinstance(room_id_value_raw, int) else 0
     current_sphere_raw = release_context["current_sphere"]
     current_sphere: int | None = int(current_sphere_raw) if isinstance(current_sphere_raw, int) else None
-    release_active_sphere_text = str(release_context["release_active_sphere_text"])
     is_room_creator = bool(release_context["is_room_creator"])
     only_creator_can_release = bool(release_context["only_creator_can_release"])
     release_controls_locked = bool(release_context["release_controls_locked"])
@@ -1080,13 +1090,20 @@ def manage_room_release(room_seed: str):
                 room=room,
                 release_message="",
                 release_field_errors=release_field_errors,
-                release_active_sphere_text=release_active_sphere_text,
+                current_sphere=current_sphere,
                 room_port_value=room_port_value,
                 room_password_value=room_password_value,
                 only_creator_can_release=submitted_only_creator_can_release,
                 release_controls_locked=False,
                 is_room_creator=is_room_creator,
             )
+
+        confirmed_sphere = None
+        if release_action == RELEASE_SPHERE:
+            confirmed_sphere = request.form.get("confirmed_sphere", type=int)
+            if confirmed_sphere is None or confirmed_sphere < 0 or confirmed_sphere != current_sphere:
+                message = "No release queued. Please check the active sphere and confirm again."
+                return redirect(url_for("manage_room_release", room_seed=room_seed, release_message=message))
 
         save_ok = room_releases.save_room_release_settings(
             room_id_value,
@@ -1100,7 +1117,7 @@ def manage_room_release(room_seed: str):
             return redirect(url_for("manage_room_release", room_seed=room_seed, release_message=message))
 
         message = "Release settings saved."
-        if release_action in {"release_all_user_fillers", "release_active_sphere"} and room_port_int is not None:
+        if release_action in {RELEASE_FILLERS, RELEASE_SPHERE} and room_port_int is not None:
             connection_result = room_releases.validate_release_connection(
                 room_id_value,
                 str(room.get("tracker_link") or ""),
@@ -1118,19 +1135,19 @@ def manage_room_release(room_seed: str):
                 message = "Could not verify the room's player count. Check the port before trying again."
             elif connection_result != "ok":
                 message = "Could not verify the room. Please try again later."
-            elif release_action == "release_all_user_fillers":
-                released_count = room_releases.request_release_for_admin_marked_fillers(room_id_value, user_id)
-                message = f"{released_count} Locations were released"
-            elif release_action == "release_active_sphere":
-                released_count = room_releases.request_release_for_active_sphere(room_id_value, current_sphere, user_id)
-                message = f"{released_count} Locations were released"
+            else:
+                queued = room_releases.request_confirmed_release(room_id_value, user_id, confirmed_sphere)
+                if queued:
+                    message = f"{queued} {'item' if queued == 1 else 'items'} queued for release."
+                else:
+                    message = "No release queued. Please review the current selection and confirm again."
         return redirect(url_for("manage_room_release", room_seed=room_seed, release_message=message))
 
     return _render_manage_room_release(
         room=room,
         release_message=release_message,
         release_field_errors=release_field_errors,
-        release_active_sphere_text=release_active_sphere_text,
+        current_sphere=current_sphere,
         room_port_value=room_port_value,
         room_password_value=room_password_value,
         only_creator_can_release=only_creator_can_release,

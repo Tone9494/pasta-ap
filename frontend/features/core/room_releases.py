@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy import text
 import websockets
@@ -10,7 +11,6 @@ from shared.archipelago_protocol import build_connect_payload, matches_player_co
 from shared.trackers import TrackerHostLookupError, build_ap_server_url
 
 from features.core import checks, performance
-from database import room_tables
 from database.db import session_scope
 
 
@@ -306,125 +306,82 @@ def validate_release_connection(
         )
     )
 
-def request_release_for_admin_marked_fillers(room_id: int, requested_by_discord_id: str) -> int:
-    room_id_value = int(room_id)
-    if room_id_value < 1:
-        return 0
-    requested_by_value = str(requested_by_discord_id or "").strip()
-    if not requested_by_value:
-        return 0
 
-    table_name = room_tables.master_table_name(room_id_value)
-    query = text(
-        f"""
-        UPDATE "{table_name}"
-        SET request_release = TRUE
-        WHERE room_id = :room_id AND check_status IN ('Filler', 'Bugged')
-          AND request_release = FALSE
-        """
+@dataclass(frozen=True)
+class ReleasePreview:
+    sphere: int | None  # None selects marked checks across all spheres.
+    total: int
+    fillers: int
+    bugged: int
+    progression: int
+
+
+def _release_predicate(sphere: int | None) -> str:
+    if sphere is None:
+        return "check_status IN ('Filler', 'Bugged') AND NOT request_release"
+    return """
+        sphere = :sphere AND check_status IN ('Open', 'Filler', 'Bugged')
+        AND (NOT request_release OR check_status = 'Open')
+    """
+
+
+def get_release_preview(room_id: int, sphere: int | None) -> ReleasePreview:
+    query = text(f"""
+        SELECT COUNT(*) AS total,
+               COUNT(*) FILTER (WHERE check_status = 'Filler') AS fillers,
+               COUNT(*) FILTER (WHERE check_status = 'Bugged') AS bugged,
+               COUNT(*) FILTER (WHERE (progression & 1) <> 0) AS progression
+        FROM room_items
+        WHERE room_id = :room_id AND {_release_predicate(sphere)}
+    """)
+    with session_scope() as db_session:
+        row = db_session.execute(query, {"room_id": room_id, "sphere": sphere}).mappings().one()
+    return ReleasePreview(
+        sphere=sphere, total=row["total"], fillers=row["fillers"], bugged=row["bugged"],
+        progression=row["progression"],
     )
-    try:
-        with session_scope() as db_session:
-            result = db_session.execute(query, {"room_id": room_id_value})
-            released_count = max(int(result.rowcount or 0), 0)
-            if released_count < 1:
-                return 0
 
-            signal_result = db_session.execute(
-                text(
-                    """
-                    UPDATE room_options
-                    SET release_requested_by_discord_id = :requested_by_discord_id,
-                        view_revision = view_revision + 1
-                    WHERE room_id = :room_id
-                    """
-                ),
-                {
-                    "room_id": room_id_value,
-                    "requested_by_discord_id": requested_by_value,
-                },
+
+def request_confirmed_release(room_id: int, requested_by_discord_id: str, sphere: int | None) -> int:
+    """Queue current markings across spheres, or checks in the confirmed active sphere."""
+    actor = str(requested_by_discord_id or "").strip()
+    if room_id < 1 or not actor or (sphere is not None and sphere < 0):
+        return 0
+
+    # A refresh can change the active sphere during the connection probe.
+    # Check it in the same statement that sets the per-item request flags.
+    sphere_guard = ""
+    if sphere is not None:
+        sphere_guard = """
+            AND :sphere = (
+                SELECT MIN(sphere) FROM room_items
+                WHERE room_id = :room_id AND check_status IN ('Open', 'Filler', 'Bugged')
             )
-            if int(signal_result.rowcount or 0) != 1:
-                raise RuntimeError(f"room_options row not found for release room_id={room_id_value}")
+        """
 
-            performance.record_job_requested(
-                room_id=room_id_value,
-                job_type="release",
-                trigger_source="manual",
-            )
-            return released_count
-    except Exception:
-        logger.warning(
-            "Could not set request_release for admin-marked filler rows in room_id=%s",
-            room_id_value,
-            exc_info=True,
-        )
-        return 0
-
-def request_release_for_active_sphere(room_id: int, current_sphere: int | None, requested_by_discord_id: str) -> int:
-    room_id_value = int(room_id)
-    if room_id_value < 1 or current_sphere is None:
-        return 0
-    requested_by_value = str(requested_by_discord_id or "").strip()
-    if not requested_by_value:
-        return 0
-
-    sphere_value = int(current_sphere)
-    if sphere_value < 0:
-        return 0
-
-    table_name = room_tables.master_table_name(room_id_value)
-    query = text(
-        f"""
-        UPDATE "{table_name}"
+    query = text(f"""
+        UPDATE room_items
         SET request_release = TRUE,
-            check_status = CASE
-                WHEN check_status = 'Open' THEN 'Filler'
-                ELSE check_status
-            END
-        WHERE room_id = :room_id AND check_status IN ('Open', 'Filler', 'Bugged')
-          AND sphere <= :current_sphere
-          AND (
-              request_release = FALSE
-              OR check_status = 'Open'
-          )
-        """
-    )
+            check_status = CASE WHEN check_status = 'Open' THEN 'Filler' ELSE check_status END
+        WHERE room_id = :room_id AND {_release_predicate(sphere)}
+          {sphere_guard}
+    """)
     try:
         with session_scope() as db_session:
-            result = db_session.execute(query, {"room_id": room_id_value, "current_sphere": sphere_value})
-            released_count = max(int(result.rowcount or 0), 0)
-            if released_count < 1:
+            result = db_session.execute(query, {"room_id": room_id, "sphere": sphere})
+            if result.rowcount < 1:
                 return 0
 
-            signal_result = db_session.execute(
-                text(
-                    """
-                    UPDATE room_options
-                    SET release_requested_by_discord_id = :requested_by_discord_id,
-                        view_revision = view_revision + 1
-                    WHERE room_id = :room_id
-                    """
-                ),
-                {
-                    "room_id": room_id_value,
-                    "requested_by_discord_id": requested_by_value,
-                },
-            )
-            if int(signal_result.rowcount or 0) != 1:
-                raise RuntimeError(f"room_options row not found for release room_id={room_id_value}")
+            signal = db_session.execute(text("""
+                UPDATE room_options
+                SET release_requested_by_discord_id = :actor, view_revision = view_revision + 1
+                WHERE room_id = :room_id
+            """), {"room_id": room_id, "actor": actor})
+            if signal.rowcount != 1:
+                raise RuntimeError(f"room_options row not found for release room_id={room_id}")
 
-            performance.record_job_requested(
-                room_id=room_id_value,
-                job_type="release",
-                trigger_source="manual",
-            )
-            return released_count
+            performance.record_job_requested(room_id=room_id, job_type="release", trigger_source="manual")
+            return result.rowcount
     except Exception:
-        logger.warning(
-            "Could not set request_release for active sphere rows in room_id=%s current_sphere=%s",
-            room_id_value,
-            sphere_value,
-            exc_info=True,
-        )
+        logger.warning("Could not queue release for room_id=%s", room_id, exc_info=True)
         return 0

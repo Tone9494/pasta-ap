@@ -739,9 +739,37 @@
       })();
     </script>
     {% elif manage_section == "release" %}
+    <style>
+      #release-settings-form button { cursor:pointer; }
+      #release-settings-form button:disabled { opacity:.55; cursor:not-allowed; }
+      .release-dialog {
+        width:min(440px, calc(100% - 28px));
+        padding:24px;
+        border:1px solid #475569;
+        border-radius:16px;
+        background:#111827;
+        color:#e2e8f0;
+        box-shadow:0 20px 64px #0008;
+      }
+      .release-dialog::backdrop { background:rgba(2,6,23,.79); }
+      .release-dialog h3 { margin:0; font-size:1.25rem; color:#f8fafc; }
+      .release-dialog p { line-height:1.5; margin:12px 0; }
+      .release-summary { background:#0b1220; border:1px solid #334155; border-radius:10px; padding:14px; }
+      .release-summary strong { color:#93c5fd; font-size:1.1rem; }
+      .release-counts { display:flex; gap:18px; margin-top:8px; color:#cbd5e1; }
+      .release-warning { padding:10px 12px; border-radius:8px; border:1px solid #b91c1c; background:#450a0a; color:#fecaca; }
+      .release-actions { display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:20px; }
+      .release-actions .btn:focus-visible { outline:2px solid #93c5fd; outline-offset:3px; }
+      .release-dialog .refresh-spinner { display:inline-block; }
+      @media (prefers-reduced-motion: reduce) {
+        .release-dialog .refresh-spinner { animation:none; }
+      }
+    </style>
     <form id="release-settings-form" method="post" action="{{ url_for('manage_room_release', room_seed=room.seed) }}" style="margin:14px 0 0;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1220;color:#cbd5e1;">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <p style="margin:0 0 14px;">With this function, individual spheres or all checks marked as filler can be released.</p>
+      <input type="hidden" name="release_action" value="save_settings">
+      <input type="hidden" name="confirmed_sphere" value="">
+      <p style="margin:0 0 14px;">Release the active sphere or all checks marked as Filler or Bugged. You can review the selection before confirming.</p>
       {% if release_message %}
       <p style="margin:0 0 12px;color:#93c5fd;">{{ release_message }}</p>
       {% endif %}
@@ -752,6 +780,7 @@
           type="number"
           id="release-room-port"
           name="room_port"
+          required
           value="{{ room_port_value or '' }}"
           min="1"
           step="1"
@@ -797,33 +826,58 @@
         <button
           type="submit"
           id="release-settings-save"
-          name="release_action"
-          value="save_settings"
           class="btn nav"
           {% if release_controls_locked %}disabled aria-disabled="true" style="border-color:#475569;background:#334155;color:#94a3b8;cursor:not-allowed;opacity:0.7;"{% endif %}
         >Save Settings</button>
       </div>
 
       <div style="margin-top:16px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-        <button
-          type="submit"
-          name="release_action"
-          value="release_all_user_fillers"
-          class="btn nav"
-          {% if release_controls_locked %}disabled aria-disabled="true" style="border-color:#475569;background:#334155;color:#94a3b8;cursor:not-allowed;opacity:0.7;"{% endif %}
-        >
-          Release all Items marked as filler by Users
-        </button>
-        <button
-          type="submit"
-          name="release_action"
-          value="release_active_sphere"
-          class="btn nav"
-          {% if release_controls_locked %}disabled aria-disabled="true" style="border-color:#475569;background:#334155;color:#94a3b8;cursor:not-allowed;opacity:0.7;"{% endif %}
-        >
-          Release active Sphere (Sphere {{ release_active_sphere_text }})
-        </button>
+        {% for action in ("release_all_user_fillers", "release_active_sphere") %}
+          {% set marked = action == "release_all_user_fillers" %}
+          {% set preview = release_previews.get(action) %}
+          {% set available = preview and preview.total %}
+          <button type="button" class="btn nav" data-release="{{ action }}"
+                  {% if available %}aria-haspopup="dialog" aria-controls="confirm-{{ action }}"
+                  {% else %}disabled{% endif %}>
+            {% if marked %}Release Fillers &amp; Bugged
+            {% elif release_sphere is not none %}Release Active Sphere (Sphere {{ release_sphere }})
+            {% else %}No Open Checks{% endif %}
+          </button>
+          {% if available %}
+          <dialog class="release-dialog" id="confirm-{{ action }}" aria-labelledby="title-{{ action }}"
+                  aria-describedby="summary-{{ action }}">
+            <h3 id="title-{{ action }}">Confirm {{ "Filler" if marked else "Sphere" }} Release</h3>
+            <div id="summary-{{ action }}">
+              {% if marked %}
+              <p>You are about to release all items marked as <strong>Filler</strong> or <strong>Bugged</strong> across all spheres.</p>
+              {% else %}
+              <p>You are about to release <strong>Sphere {{ preview.sphere }}</strong>.</p>
+              {% endif %}
+              <div class="release-summary">
+                <strong>{{ preview.total }} {{ "item" if preview.total == 1 else "items" }}</strong> currently selected.
+                {% if marked %}
+                <div class="release-counts"><span>{{ preview.fillers }} Filler</span><span>{{ preview.bugged }} Bugged</span></div>
+                {% endif %}
+              </div>
+              {% if marked and preview.progression %}
+              <p class="release-warning"><strong>Warning! This selection includes {{ preview.progression }}
+                progression {{ "item" if preview.progression == 1 else "items" }}.</strong></p>
+              {% endif %}
+              <p>This action cannot be undone.</p>
+            </div>
+            <div class="release-actions">
+              <button type="button" class="btn nav" data-cancel autofocus>Cancel</button>
+              <button type="submit" class="btn" data-confirm="{{ action }}"
+                      {% if not marked %}data-sphere="{{ preview.sphere }}"{% endif %}>
+                {% if marked %}Release Fillers{% else %}Release Sphere {{ preview.sphere }}{% endif %}
+              </button>
+            </div>
+            <p role="status" hidden>Processing release&hellip;<span class="refresh-spinner" aria-hidden="true"></span></p>
+          </dialog>
+          {% endif %}
+        {% endfor %}
       </div>
+      <noscript>Enable JavaScript to review and confirm releases.</noscript>
     </form>
     <script>
       (function () {
@@ -836,7 +890,7 @@
         function serializeReleaseSettings() {
           const entries = [];
           for (const [key, value] of new FormData(releaseForm).entries()) {
-            if (key === "csrf_token" || key === "release_action") {
+            if (key === "csrf_token" || key === "release_action" || key === "confirmed_sphere") {
               continue;
             }
             entries.push([key, String(value)]);
@@ -857,8 +911,41 @@
 
         releaseForm.addEventListener("input", syncReleaseSaveButtonState);
         releaseForm.addEventListener("change", syncReleaseSaveButtonState);
-        releaseForm.addEventListener("submit", function () {
+        let processing = false;
+        releaseForm.querySelectorAll("[data-release][aria-controls]").forEach(function (button) {
+          const dialog = document.getElementById(button.getAttribute("aria-controls"));
+          button.addEventListener("click", function () {
+            if (!processing && !dialog.open && releaseForm.reportValidity()) {
+              dialog.showModal();
+            }
+          });
+          dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
+          dialog.addEventListener("cancel", function (event) {
+            if (processing) event.preventDefault();
+          });
+          dialog.querySelector("[data-confirm]").addEventListener("click", function (event) {
+            // A second click at the opener's position must not confirm the dialog.
+            if (event.detail > 1) event.preventDefault();
+          });
+        });
+
+        releaseForm.addEventListener("submit", function (event) {
+          const submitter = event.submitter;
+          const dialog = submitter?.closest("dialog[open]");
+          if (processing || (submitter !== saveButton && !dialog)) {
+            event.preventDefault();
+            return;
+          }
           saveButton.classList.remove("save-dirty");
+          if (!dialog) return;
+          processing = true;
+          releaseForm.elements.release_action.value = submitter.dataset.confirm;
+          releaseForm.elements.confirmed_sphere.value = submitter.dataset.sphere ?? "";
+          releaseForm.querySelectorAll("button").forEach(button => { button.disabled = true; });
+          dialog.querySelector('[role="status"]').hidden = false;
+        });
+        window.addEventListener("pageshow", function (event) {
+          if (event.persisted && processing) window.location.reload();
         });
       })();
     </script>
